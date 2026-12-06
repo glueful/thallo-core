@@ -25,6 +25,9 @@ use Symfony\Component\HttpFoundation\Request;
  * so without this middleware tenant-owned reads (content types, block types, media, …) leak
  * across every workspace. It stays inert until full resolution is ready.
  *
+ * A request authenticated by a workspace-bound API key stays in the key's workspace (the key's
+ * authentication pinned it there); a header naming another one is a 403.
+ *
  * Authorization: members bind their own workspace directly; a non-member may only bind a
  * workspace they can reach with cross-tenant operator authority (`tenancy.access_any`), and
  * only when that workspace is active. Per-route `content_permission:*` checks remain the
@@ -51,6 +54,19 @@ final class AdminTenantBindingMiddleware implements RouteMiddleware
         }
         if ($this->runner === null || $this->tenants === null) {
             return Response::error('Tenant resolution is unavailable.', Response::HTTP_SERVICE_UNAVAILABLE);
+        }
+
+        // A workspace-bound API key: its authentication already pinned the request to the key's
+        // workspace (and checked the owner's membership), and a request can't be re-pinned. Run it
+        // there; a header naming another workspace is refused, as on every other route.
+        $binding = $request->attributes->get('api_key_binding');
+        if (is_array($binding) && ($binding['type'] ?? null) === 'tenant') {
+            $header = trim((string) $request->headers->get('X-Tenant-Id', ''));
+            if ($header !== '' && $header !== (string) ($binding['id'] ?? '')) {
+                return Response::forbidden('This API key is bound to another workspace.');
+            }
+
+            return $next($request);
         }
 
         $principal = $this->principals->resolve($request);

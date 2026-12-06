@@ -42,6 +42,11 @@ final class CapabilityCatalog implements PermissionImplicationSource
             'implies' => ['commerce.view'],
         ],
         'billing.manage' => ['label' => 'Manage billing', 'group' => 'Workspace', 'platform_only' => false],
+        'webhooks.view' => ['label' => 'View webhooks', 'group' => 'Developers', 'platform_only' => false],
+        'webhooks.manage' => [
+            'label' => 'Manage webhooks', 'group' => 'Developers', 'platform_only' => false,
+            'implies' => ['webhooks.view'],
+        ],
     ];
 
     /** @return array<string, array{label:string,group:string,platform_only:bool,implies?:list<string>}> */
