@@ -30,6 +30,7 @@ use Thallo\Core\Http\Controllers\IconInventoryController;
 use Thallo\Core\Http\Controllers\ImportExportController;
 use Thallo\Core\Http\Controllers\MediaAdminController;
 use Thallo\Core\Http\Controllers\PlatformPaymentsSettingsController;
+use Thallo\Core\Http\Controllers\RbacAdminController;
 use Thallo\Core\Http\Controllers\RegionAdminController;
 use Thallo\Core\Http\Controllers\LayoutAdminController;
 use Thallo\Core\Http\Controllers\LayoutPreviewController;
@@ -42,6 +43,9 @@ use Thallo\Core\Http\Controllers\TenantHostCooldownController;
 use Thallo\Core\Http\Controllers\TenantRolesController;
 use Thallo\Core\Http\Controllers\SignupController;
 use Glueful\Api\Webhooks\Http\Controllers\WebhookController;
+use Glueful\Extensions\Aegis\Controllers\PermissionController as AegisPermissionController;
+use Glueful\Extensions\Aegis\Controllers\RoleController as AegisRoleController;
+use Glueful\Extensions\Aegis\Controllers\UserRoleController as AegisUserRoleController;
 use Glueful\Routing\Router;
 
 /** @var Router $router */
@@ -469,6 +473,31 @@ $router->group(['prefix' => '/v1/admin'], function (Router $router): void {
 
         $router->delete('/users/{uuid}', [UserAdminController::class, 'destroy'])
         ->middleware('content_permission:users.delete');
+
+        // Roles and permissions. Reads are glueful/aegis's own; every write goes through
+        // RbacAdminController's escalation checks. Aegis's /rbac routes are off (rbac.routes.enabled).
+        $router->get('/rbac/roles', [AegisRoleController::class, 'index'])
+            ->middleware('content_permission:roles.view');
+        $router->post('/rbac/roles', [RbacAdminController::class, 'createRole'])
+            ->middleware('content_permission:roles.create');
+        $router->put('/rbac/roles/{uuid}', [RbacAdminController::class, 'updateRole'])
+            ->middleware('content_permission:roles.edit');
+        $router->delete('/rbac/roles/{uuid}', [RbacAdminController::class, 'deleteRole'])
+            ->middleware('content_permission:roles.delete');
+        $router->get('/rbac/roles/{uuid}/permissions', [AegisRoleController::class, 'getPermissions'])
+            ->middleware('content_permission:roles.view');
+        $router->put('/rbac/roles/{uuid}/permissions', [RbacAdminController::class, 'replaceRolePermissions'])
+            ->middleware('content_permission:roles.edit');
+        $router->get('/rbac/permissions', [AegisPermissionController::class, 'index'])
+            ->middleware('content_permission:roles.view');
+        $router->post('/rbac/permissions/batch-assign', [RbacAdminController::class, 'grantUserPermissions'])
+            ->middleware('content_permission:users.edit');
+        $router->post('/rbac/permissions/batch-revoke', [RbacAdminController::class, 'revokeUserPermissions'])
+            ->middleware('content_permission:users.edit');
+        $router->get('/rbac/users/{user_uuid}/roles', [AegisUserRoleController::class, 'getUserRoles'])
+            ->middleware('content_permission:users.view');
+        $router->get('/rbac/users/{user_uuid}/permissions', [AegisPermissionController::class, 'getUserDirectPermissions'])
+            ->middleware('content_permission:users.view');
 
     // Extensions — list/toggle installed glueful-extension packages.
     // Enable/disable rewrites config/extensions.php (dev only). All gated by system.access.
