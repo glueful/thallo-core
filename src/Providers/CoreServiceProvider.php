@@ -2751,6 +2751,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => true,
                 'autowire' => true,
             ],
+            \Thallo\Core\Http\Controllers\WebhookAdminController::class => [
+                'class' => \Thallo\Core\Http\Controllers\WebhookAdminController::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
             \Thallo\Core\Http\Controllers\RbacAdminController::class => [
                 'class' => \Thallo\Core\Http\Controllers\RbacAdminController::class,
                 'shared' => true,
