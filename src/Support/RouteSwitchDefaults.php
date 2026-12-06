@@ -19,6 +19,10 @@ use Glueful\Bootstrap\ApplicationContext;
  *   reaches Meilisearch through its services.
  * - `payvia.routes.billing` (PAYVIA_BILLING_ROUTES_ENABLED): /payvia/plans* and /payvia/invoices*.
  *   Payment confirmation and gateway webhooks stay on.
+ * - `api.webhooks.routes.enabled` (WEBHOOKS_ROUTES_ENABLED): the framework's /v1/webhooks
+ *   management API. The admin manages webhooks at /v1/admin/webhooks, which binds a subscription
+ *   to a workspace only under its own checks ({@see \Thallo\Core\Http\Controllers\WebhookAdminController}).
+ *   Dispatching webhooks is unaffected.
  *
  * Overrides, not defaults: these extensions register after Thallo's core provider, so a merged
  * default from Thallo would land under the extension's own (on).
@@ -31,6 +35,7 @@ final class RouteSwitchDefaults
         'resource.routes.enabled' => 'RESOURCE_ROUTES_ENABLED',
         'meilisearch.routes.enabled' => 'MEILISEARCH_ROUTES_ENABLED',
         'payvia.routes.billing' => 'PAYVIA_BILLING_ROUTES_ENABLED',
+        'api.webhooks.routes.enabled' => 'WEBHOOKS_ROUTES_ENABLED',
     ];
 
     public static function apply(ApplicationContext $context): void
