@@ -327,6 +327,31 @@ final class ProvisionCommand extends BaseCommand
                 . ') — run php glueful thallo:provision again.');
         }
 
+        // API keys bound before keys carried their own binding (sites with workspaces on): copy each
+        // recorded binding onto its key. A key not yet copied is refused, so this only restores
+        // access. Never fatal: the next provision tries again.
+        try {
+            if ($this->getContainer()->get(SetupService::class)->isInstalled()) {
+                $keys = $this->getContainer()
+                    ->get(\Thallo\Tenancy\ApiKeyBinding\RecordedBindingCopyStep::class)
+                    ->run();
+                if ($keys['skipped'] === null) {
+                    $this->line(sprintf(
+                        'API key workspaces: %d copied onto their keys, %d records of revoked or removed keys dropped.',
+                        $keys['copied'],
+                        $keys['dropped'],
+                    ));
+                    foreach ($keys['kept'] as $keyUuid => $reason) {
+                        $this->warning("API key {$keyUuid} keeps refusing requests: {$reason}. "
+                            . 'Create a new key for its workspace and revoke this one.');
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            $this->warning('API key workspaces not copied (' . $e->getMessage()
+                . ') — run php glueful thallo:provision again.');
+        }
+
         // The docs sync's recurring recovery and pruning, in the scheduler's table: it reaches every
         // install on its next provision, where a config/schedule.php entry would reach new ones only.
         // Never fatal: the next provision tries again.

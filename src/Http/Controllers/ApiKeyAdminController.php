@@ -13,9 +13,11 @@ use Thallo\Core\Http\DTOs\Responses\ApiKeyResultData;
 use Thallo\Core\Http\DTOs\Responses\ApiKeyRotatedData;
 use Thallo\Core\Http\DTOs\RotateApiKeyData;
 use Thallo\Core\Http\DTOs\UpdateApiKeyScopesData;
-use Thallo\Core\Http\DTOs\UpdateApiKeyTenantData;
 use Glueful\Auth\ApiKey\ApiKey;
 use Glueful\Auth\ApiKey\ApiKeyService;
+use Glueful\Bindings\Binding;
+use Glueful\Bindings\BindingRegistry;
+use Glueful\Bindings\Exceptions\BindingRefusedException;
 use Thallo\Core\Support\ActorHelper;
 use Glueful\Bootstrap\ApplicationContext;
 use Glueful\Database\Connection;
@@ -24,7 +26,8 @@ use Glueful\Permissions\PermissionManager;
 use Glueful\Routing\Attributes\ApiOperation;
 use Glueful\Routing\Attributes\ApiResponse;
 use Symfony\Component\HttpFoundation\Request;
-use Thallo\Tenancy\ApiKeyBinding\TenantApiKeyBindingRepository;
+use Thallo\Tenancy\ApiKeyBinding\PendingApiKeyBindings;
+use Thallo\Tenancy\Tenant\SingleStoreTenant;
 
 /**
  * Admin API for the framework `api_keys` store (programmatic, non-session access).
@@ -38,6 +41,12 @@ use Thallo\Tenancy\ApiKeyBinding\TenantApiKeyBindingRepository;
  * The plaintext key is shown exactly once (on create/rotate); only its SHA-256 hash is stored, so a
  * lost key can only be rotated or revoked, never re-read. Gated by `system.access` — see
  * routes/admin.php.
+ *
+ * A key's workspace is fixed when it is created: the framework binding `tenant:<uuid>`, checked on
+ * every request the key makes. Binding one needs `tenancy.manage` and an active workspace. With
+ * workspaces off, the only workspace is the single store's: a key meant for it is recorded
+ * ({@see PendingApiKeyBindings}) and bound when workspaces are turned on. To move a key to another
+ * workspace, create a new key and revoke the old one.
  */
 final class ApiKeyAdminController
 {
@@ -48,7 +57,8 @@ final class ApiKeyAdminController
     public function __construct(
         private readonly ApplicationContext $context,
         private readonly Connection $connection,
-        private readonly TenantApiKeyBindingRepository $bindings,
+        private readonly PendingApiKeyBindings $pending,
+        private readonly SingleStoreTenant $singleStore,
     ) {
     }
 
@@ -138,30 +148,42 @@ final class ApiKeyAdminController
         if ($tenantUuid !== null && !$this->canManageTenancy($userUuid)) {
             return Response::forbidden('The tenancy.manage permission is required to bind an API key.');
         }
-        if ($tenantUuid !== null && !$this->tenantExists($tenantUuid)) {
-            return Response::validation(['tenant_uuid' => 'Workspace not found.']);
+        if ($tenantUuid !== null && !$this->tenantActive($tenantUuid)) {
+            return Response::validation(['tenant_uuid' => 'Workspace not found or not active.']);
+        }
+        $enforced = $this->workspacesEnforced();
+        if ($tenantUuid !== null && !$enforced && $tenantUuid !== $this->singleStore->defaultUuidOrNull()) {
+            return Response::validation(['tenant_uuid' => 'Workspaces are not on.']);
         }
 
-        $created = $this->connection->transaction(function () use (
-            $userUuid,
-            $name,
-            $scopes,
-            $allowedIps,
-            $expiresAt,
-            $tenantUuid,
-        ): array {
-            $created = ApiKeyService::create($this->context, [
-                'user_uuid' => $userUuid,
-                'name' => $name,
-                'scopes' => $scopes !== [] ? $scopes : null,
-                'allowed_ips' => $allowedIps !== [] ? $allowedIps : null,
-                'expires_at' => $expiresAt,
-            ]);
-            if ($tenantUuid !== null) {
-                $this->bindings->bind((string) $created['key']->uuid, $tenantUuid);
-            }
-            return $created;
-        });
+        try {
+            $created = $this->connection->transaction(function () use (
+                $userUuid,
+                $name,
+                $scopes,
+                $allowedIps,
+                $expiresAt,
+                $tenantUuid,
+                $enforced,
+            ): array {
+                $created = ApiKeyService::create($this->context, [
+                    'user_uuid' => $userUuid,
+                    'name' => $name,
+                    'scopes' => $scopes !== [] ? $scopes : null,
+                    'allowed_ips' => $allowedIps !== [] ? $allowedIps : null,
+                    'expires_at' => $expiresAt,
+                    'binding' => $tenantUuid !== null && $enforced ? new Binding('tenant', $tenantUuid) : null,
+                ]);
+                if ($tenantUuid !== null && !$enforced) {
+                    // The single store's key: bound when workspaces are turned on.
+                    $this->pending->record((string) $created['key']->uuid, $tenantUuid);
+                }
+                return $created;
+            });
+        } catch (BindingRefusedException) {
+            // The workspace stopped being active, or enforcement stopped, since the checks above.
+            return Response::validation(['tenant_uuid' => 'Workspace not found or not active.']);
+        }
 
         $row = $this->rowFor($created['key']->uuid);
 
@@ -193,6 +215,12 @@ final class ApiKeyAdminController
         if ($key->isRevoked()) {
             return Response::error('A revoked key cannot be rotated.', 409);
         }
+        $binding = $key->getBinding();
+        if ($binding !== null && !$this->accepts($binding)) {
+            // The successor would keep a binding nothing may own any more (a workspace being
+            // deleted, say): it could never authenticate, and would outlive the purge's revocation.
+            return Response::error('This key\'s workspace is not active, so the key cannot be rotated.', 409);
+        }
 
         $grace = (int) ($input->grace_hours ?? self::GRACE_HOURS_DEFAULT);
         $grace = min(self::GRACE_HOURS_MAX, max(1, $grace));
@@ -206,7 +234,8 @@ final class ApiKeyAdminController
                 ->where('uuid', '=', (string) $result['new_uuid'])
                 ->first();
             if (is_array($newRow)) {
-                $this->bindings->copyBinding((string) $key->uuid, (string) $newRow['uuid']);
+                // The framework copies the binding itself; a key still waiting for one keeps waiting.
+                $this->pending->carry((string) $key->uuid, (string) $newRow['uuid']);
             }
             return [$result, $newRow];
         });
@@ -248,42 +277,6 @@ final class ApiKeyAdminController
         );
     }
 
-    /** PATCH /v1/admin/api-keys/{uuid}/tenant — bind or unbind the key's workspace authority. */
-    #[ApiOperation(
-        summary: 'Update an API key workspace binding',
-        description: 'Binds the key to one workspace, or unbinds it with a null tenant_uuid. '
-            . 'Requires system.access and tenancy.manage.',
-        tags: ['API Keys'],
-    )]
-    #[ApiResponse(200, schema: ApiKeyResultData::class, description: 'Updated key.')]
-    #[ApiResponse(404, schema: ErrorResponse::class, envelope: false, description: 'No such key.')]
-    #[ApiResponse(422, schema: ErrorResponse::class, envelope: false, description: 'Workspace not found.')]
-    public function updateTenant(UpdateApiKeyTenantData $input, string $uuid): Response
-    {
-        $row = $this->rowFor($uuid);
-        if ($row === null) {
-            return Response::notFound('API key not found.');
-        }
-        $tenantUuid = $this->normalizeTenant($input->tenant_uuid);
-        if ($tenantUuid !== null && !$this->tenantExists($tenantUuid)) {
-            return Response::validation(['tenant_uuid' => 'Workspace not found.']);
-        }
-
-        $this->connection->transaction(function () use ($uuid, $tenantUuid): void {
-            if ($tenantUuid === null) {
-                $this->bindings->unbind($uuid);
-            } else {
-                $this->bindings->bind($uuid, $tenantUuid);
-            }
-        });
-
-        $updated = $this->rowFor($uuid) ?? $row;
-        return Response::success(
-            ['api_key' => $this->present($updated, $this->ownerLabels([$updated]))],
-            'API key workspace binding updated.',
-        );
-    }
-
     /** DELETE /v1/admin/api-keys/{uuid} — revoke immediately (soft; the row is kept for audit). */
     #[ApiOperation(
         summary: 'Revoke an API key',
@@ -302,7 +295,7 @@ final class ApiKeyAdminController
 
         $this->connection->transaction(function () use ($key): void {
             ApiKeyService::revoke($this->context, $key);
-            $this->bindings->unbind((string) $key->uuid);
+            $this->pending->forget((string) $key->uuid);
         });
 
         return Response::success(['revoked' => true], 'API key revoked.');
@@ -375,7 +368,13 @@ final class ApiKeyAdminController
     {
         $ownerUuid = (string) ($row['user_uuid'] ?? '');
         $owner = $owners[$ownerUuid] ?? null;
-        $tenantUuid = $this->bindings->tenantFor((string) ($row['uuid'] ?? ''));
+        $pendingTenant = null;
+        if (($row['binding_type'] ?? null) === 'tenant' && is_string($row['binding_id'] ?? null)) {
+            $tenantUuid = $row['binding_id'];
+        } else {
+            $pendingTenant = $this->pending->tenantFor((string) ($row['uuid'] ?? ''));
+            $tenantUuid = $pendingTenant;
+        }
         $tenant = $tenantUuid !== null
             ? $this->connection->table('tenants')->where('uuid', $tenantUuid)->first()
             : null;
@@ -389,6 +388,8 @@ final class ApiKeyAdminController
             'owner_label' => $owner['username'] ?? $owner['email'] ?? ($ownerUuid !== '' ? $ownerUuid : null),
             'tenant_uuid' => $tenantUuid,
             'tenant_name' => is_array($tenant) ? ($tenant['name'] ?? null) : null,
+            // Recorded for the single store, bound when workspaces are turned on.
+            'tenant_pending' => $pendingTenant !== null,
             'scopes' => $this->decodeList($row['scopes'] ?? null),
             'allowed_ips' => $this->decodeList($row['allowed_ips'] ?? null),
             'status' => $this->status($row),
@@ -438,12 +439,32 @@ final class ApiKeyAdminController
             ->can($userUuid, 'tenancy.manage', 'thallo');
     }
 
-    private function tenantExists(string $tenantUuid): bool
+    private function tenantActive(string $tenantUuid): bool
     {
-        return $this->connection->table('tenants')
+        $row = $this->connection->table('tenants')
             ->where('uuid', $tenantUuid)
             ->whereNull('deleted_at')
-            ->first() !== null;
+            ->first();
+
+        return is_array($row) && ($row['status'] ?? '') === 'active';
+    }
+
+    private function workspacesEnforced(): bool
+    {
+        try {
+            return BindingRegistry::fromContext($this->context)->enforcing($this->context, 'tenant');
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function accepts(Binding $binding): bool
+    {
+        try {
+            return BindingRegistry::fromContext($this->context)->accepts($this->context, $binding);
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private function normalizeTenant(?string $tenantUuid): ?string
