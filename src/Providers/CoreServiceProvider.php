@@ -2746,6 +2746,16 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => true,
                 'autowire' => true,
             ],
+            \Thallo\Core\Support\RbacChangePolicy::class => [
+                'class' => \Thallo\Core\Support\RbacChangePolicy::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            \Thallo\Core\Http\Controllers\RbacAdminController::class => [
+                'class' => \Thallo\Core\Http\Controllers\RbacAdminController::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
             RoleAuthority::class => [
                 'class' => RoleAuthority::class,
                 'shared' => true,
@@ -3375,6 +3385,14 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             }
             $this->mergeConfig($name, $defaults);
         }
+
+        // glueful/aegis's /rbac routes check a permission slug and nothing else, so an administrator
+        // could grant the administrator role system.config, strip the superuser's role or change
+        // their own. Thallo serves the admin's role changes under /v1/admin/rbac with its own
+        // escalation rules (RbacAdminController); aegis's routes stay off unless a site turns them
+        // back on with AEGIS_ROUTES_ENABLED=true. An override, not a default: aegis registers after
+        // this provider, and its own default (on) would land over Thallo's.
+        $context->overrideConfig('rbac.routes.enabled', (bool) env('AEGIS_ROUTES_ENABLED', false));
 
         // Resized copies of an uploaded image are made at upload, on every install: see
         // ImagePregeneration for why it is an override rather than a default.
