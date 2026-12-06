@@ -24,6 +24,8 @@ final class ApiKeyData implements ResponseData
         public readonly ?string $owner_label,
         public readonly ?string $tenant_uuid,
         public readonly ?string $tenant_name,
+        /** Recorded for the single store's workspace, bound when workspaces are turned on. */
+        public readonly bool $tenant_pending,
         public readonly array $scopes,
         public readonly array $allowed_ips,
         public readonly string $status,
