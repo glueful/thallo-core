@@ -42,7 +42,6 @@ use Thallo\Core\Http\Controllers\UserAdminController;
 use Thallo\Core\Http\Controllers\TenantHostCooldownController;
 use Thallo\Core\Http\Controllers\TenantRolesController;
 use Thallo\Core\Http\Controllers\SignupController;
-use Glueful\Api\Webhooks\Http\Controllers\WebhookController;
 use Thallo\Core\Http\Controllers\WebhookAdminController;
 use Glueful\Extensions\Aegis\Controllers\PermissionController as AegisPermissionController;
 use Glueful\Extensions\Aegis\Controllers\RoleController as AegisRoleController;
@@ -579,42 +578,36 @@ $router->group(['prefix' => '/v1/admin'], function (Router $router): void {
             ->middleware('content_permission:system.access');
     });
 
-    $router->group(['middleware' => ['tenant_system', 'auth']], function (Router $router): void {
-        // Webhooks — surface the framework's webhook engine (subscriptions + deliveries) in the admin.
-        // Routes delegate to the framework's WebhookController; list, get and create go through
-        // WebhookAdminController, which adds each subscription's workspace. All gated by system.access.
+    $router->group([
+        'middleware' => ['auth', 'tenant_profile:admin', 'tenant_bootstrap', 'admin_tenant_binding'],
+    ], function (Router $router): void {
+        // Webhooks — the framework's webhook engine (subscriptions + deliveries) in the admin, all
+        // through WebhookAdminController. Gated by webhooks.view / webhooks.manage (workspace
+        // capabilities: the workspace role with workspaces on, the global role with them off), not
+        // the framework's system.config.*, which also gates the extension manager. With workspaces
+        // on, a caller without tenancy.manage works only with the selected workspace's webhooks.
         $router->get('/webhooks/subscriptions', [WebhookAdminController::class, 'listSubscriptions'])
-            ->middleware('content_permission:system.access');
-
+            ->middleware('content_permission:webhooks.view');
         $router->post('/webhooks/subscriptions', [WebhookAdminController::class, 'createSubscription'])
-        ->middleware('content_permission:system.access');
-
+            ->middleware('content_permission:webhooks.manage');
         $router->get('/webhooks/subscriptions/{id}', [WebhookAdminController::class, 'getSubscription'])
-        ->middleware('content_permission:system.access');
-
-        $router->patch('/webhooks/subscriptions/{id}', [WebhookController::class, 'updateSubscription'])
-        ->middleware('content_permission:system.access');
-
-        $router->delete('/webhooks/subscriptions/{id}', [WebhookController::class, 'deleteSubscription'])
-        ->middleware('content_permission:system.access');
-
-        $router->post('/webhooks/subscriptions/{id}/rotate-secret', [WebhookController::class, 'rotateSecret'])
-        ->middleware('content_permission:system.access');
-
-        $router->post('/webhooks/subscriptions/{id}/test', [WebhookController::class, 'testSubscription'])
-        ->middleware('content_permission:system.access');
-
-        $router->get('/webhooks/subscriptions/{id}/stats', [WebhookController::class, 'getSubscriptionStats'])
-        ->middleware('content_permission:system.access');
-
-        $router->get('/webhooks/deliveries', [WebhookController::class, 'listDeliveries'])
-        ->middleware('content_permission:system.access');
-
-        $router->get('/webhooks/deliveries/{id}', [WebhookController::class, 'getDelivery'])
-        ->middleware('content_permission:system.access');
-
-        $router->post('/webhooks/deliveries/{id}/retry', [WebhookController::class, 'retryDelivery'])
-            ->middleware('content_permission:system.access');
+            ->middleware('content_permission:webhooks.view');
+        $router->patch('/webhooks/subscriptions/{id}', [WebhookAdminController::class, 'updateSubscription'])
+            ->middleware('content_permission:webhooks.manage');
+        $router->delete('/webhooks/subscriptions/{id}', [WebhookAdminController::class, 'deleteSubscription'])
+            ->middleware('content_permission:webhooks.manage');
+        $router->post('/webhooks/subscriptions/{id}/rotate-secret', [WebhookAdminController::class, 'rotateSecret'])
+            ->middleware('content_permission:webhooks.manage');
+        $router->post('/webhooks/subscriptions/{id}/test', [WebhookAdminController::class, 'testSubscription'])
+            ->middleware('content_permission:webhooks.manage');
+        $router->get('/webhooks/subscriptions/{id}/stats', [WebhookAdminController::class, 'getSubscriptionStats'])
+            ->middleware('content_permission:webhooks.view');
+        $router->get('/webhooks/deliveries', [WebhookAdminController::class, 'listDeliveries'])
+            ->middleware('content_permission:webhooks.view');
+        $router->get('/webhooks/deliveries/{id}', [WebhookAdminController::class, 'getDelivery'])
+            ->middleware('content_permission:webhooks.view');
+        $router->post('/webhooks/deliveries/{id}/retry', [WebhookAdminController::class, 'retryDelivery'])
+            ->middleware('content_permission:webhooks.manage');
     });
 
     $router->group(['middleware' => ['tenant_system', 'auth']], function (Router $router): void {
