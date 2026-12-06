@@ -89,6 +89,7 @@ final class ProvisionCommand extends BaseCommand
         $adoption->capture($options->database);
         $result = $this->installer->run($basePath, $this->getContext(), $options);
         if ($result->ok) {
+            $this->publishGeneratedKeys($basePath . '/.env');
             try {
                 $adoption->run();
             } catch (\Throwable $e) {
@@ -98,6 +99,37 @@ final class ProvisionCommand extends BaseCommand
             }
         }
         return $result;
+    }
+
+    /**
+     * Hands the running process the keys the installer just generated into .env. The framework
+     * Installer publishes only the database settings it writes, so on a fresh install every later
+     * step of this provision still saw an empty APP_KEY: the docs sync's scheduled jobs were stored
+     * unsigned, and every later scheduler run refused them. A key the process already has stays.
+     */
+    private function publishGeneratedKeys(string $envPath): void
+    {
+        if (!is_file($envPath)) {
+            return;
+        }
+        $env = new EnvWriter($envPath);
+        $published = false;
+        foreach (['APP_KEY', 'TOKEN_SALT', 'JWT_KEY'] as $key) {
+            $current = $_ENV[$key] ?? getenv($key);
+            $value = $env->get($key);
+            if ((is_string($current) && $current !== '') || $value === null || $value === '') {
+                continue;
+            }
+            $_ENV[$key] = $value;
+            $_SERVER[$key] = $value;
+            putenv($key . '=' . $value);
+            $published = true;
+        }
+        if ($published) {
+            foreach (['app', 'encryption', 'session'] as $config) {
+                $this->getContext()->forgetConfig($config);
+            }
+        }
     }
 
     /** Why adopting failed in the last installWithAdoption(), or null. */
