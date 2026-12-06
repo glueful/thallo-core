@@ -3531,6 +3531,13 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
     public static function makeRouter(ContainerInterface $container): \Glueful\Routing\Router
     {
         self::keyRouteTableByCapabilityState($container->get(ApplicationContext::class), $container);
+        // As the framework's own Router factory does: resolve every route switch before the Router
+        // loads the compiled table, so their values are in the signature it checks. Left to the first
+        // whenEnabled() instead, they joined only the signature the table was SAVED under, and no
+        // later context ever matched it: every boot recompiled the route table.
+        if ($container->has(\Glueful\Routing\RouteSwitches::class)) {
+            $container->get(\Glueful\Routing\RouteSwitches::class)->freeze();
+        }
         return new \Glueful\Routing\Router($container);
     }
 
