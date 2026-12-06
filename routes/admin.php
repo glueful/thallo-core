@@ -43,6 +43,7 @@ use Thallo\Core\Http\Controllers\TenantHostCooldownController;
 use Thallo\Core\Http\Controllers\TenantRolesController;
 use Thallo\Core\Http\Controllers\SignupController;
 use Glueful\Api\Webhooks\Http\Controllers\WebhookController;
+use Thallo\Core\Http\Controllers\WebhookAdminController;
 use Glueful\Extensions\Aegis\Controllers\PermissionController as AegisPermissionController;
 use Glueful\Extensions\Aegis\Controllers\RoleController as AegisRoleController;
 use Glueful\Extensions\Aegis\Controllers\UserRoleController as AegisUserRoleController;
@@ -584,16 +585,15 @@ $router->group(['prefix' => '/v1/admin'], function (Router $router): void {
 
     $router->group(['middleware' => ['tenant_system', 'auth']], function (Router $router): void {
         // Webhooks — surface the framework's webhook engine (subscriptions + deliveries) in the admin.
-        // Routes delegate to the framework's WebhookController; the tables are materialized by the
-        // 007_CreateWebhookTables migration so listing works before the first dispatch. All gated by
-        // system.access.
-        $router->get('/webhooks/subscriptions', [WebhookController::class, 'listSubscriptions'])
+        // Routes delegate to the framework's WebhookController; list, get and create go through
+        // WebhookAdminController, which adds each subscription's workspace. All gated by system.access.
+        $router->get('/webhooks/subscriptions', [WebhookAdminController::class, 'listSubscriptions'])
             ->middleware('content_permission:system.access');
 
-        $router->post('/webhooks/subscriptions', [WebhookController::class, 'createSubscription'])
+        $router->post('/webhooks/subscriptions', [WebhookAdminController::class, 'createSubscription'])
         ->middleware('content_permission:system.access');
 
-        $router->get('/webhooks/subscriptions/{id}', [WebhookController::class, 'getSubscription'])
+        $router->get('/webhooks/subscriptions/{id}', [WebhookAdminController::class, 'getSubscription'])
         ->middleware('content_permission:system.access');
 
         $router->patch('/webhooks/subscriptions/{id}', [WebhookController::class, 'updateSubscription'])
