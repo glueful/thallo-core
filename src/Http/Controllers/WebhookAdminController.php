@@ -170,8 +170,11 @@ final class WebhookAdminController extends WebhookController
         $data['binding'] = ['type' => self::BINDING_TYPE, 'id' => $workspaceUuid];
         $response = parent::createSubscription($this->withBody($request, $data));
         if ($response->getStatusCode() === 422) {
-            // Enforcement stopped between the check above and the insert.
-            return Response::validation(['workspace_uuid' => 'Workspaces are not on.']);
+            // The framework refused the binding (BindingRegistry::accepts()): enforcement stopped,
+            // or the workspace stopped being active, between the checks above and the insert.
+            return Response::validation(['workspace_uuid' => $this->workspacesEnforced()
+                ? 'Workspace not found or not active.'
+                : 'Workspaces are not on.']);
         }
 
         return $response;
