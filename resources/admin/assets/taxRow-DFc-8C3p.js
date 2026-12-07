@@ -1,0 +1,1 @@
+function e(e){return e?`Includes tax`:`Tax`}function t(e){return e===null?`Price`:e?`Price (incl. tax)`:`Price (excl. tax)`}export{e as n,t};
