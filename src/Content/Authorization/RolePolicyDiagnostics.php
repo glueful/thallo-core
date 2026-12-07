@@ -32,7 +32,8 @@ final class RolePolicyDiagnostics implements RolePolicyDiagnosticsContract
     {
         $gaps = [];
         foreach ($matrix as $role => $capabilities) {
-            if (in_array('commerce.manage', $capabilities, true)
+            if (
+                in_array('commerce.manage', $capabilities, true)
                 && !in_array('commerce.costs.view', $capabilities, true)
                 && !in_array('commerce.costs.edit', $capabilities, true)
             ) {
