@@ -41,6 +41,12 @@ final class CapabilityCatalog implements PermissionImplicationSource
             'label' => 'Manage commerce', 'group' => 'Commerce', 'platform_only' => false,
             'implies' => ['commerce.view'],
         ],
+        // Cost privacy (cost, barcode and scanning design §2): never implied by commerce.manage.
+        'commerce.costs.view' => ['label' => 'View costs', 'group' => 'Commerce', 'platform_only' => false],
+        'commerce.costs.edit' => [
+            'label' => 'Edit costs', 'group' => 'Commerce', 'platform_only' => false,
+            'implies' => ['commerce.costs.view'],
+        ],
         'billing.manage' => ['label' => 'Manage billing', 'group' => 'Workspace', 'platform_only' => false],
         'webhooks.view' => ['label' => 'View webhooks', 'group' => 'Developers', 'platform_only' => false],
         'webhooks.manage' => [
