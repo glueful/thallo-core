@@ -72,7 +72,8 @@ final class SchedulerHeartbeat
         return ['status' => 'ok', 'message' => sprintf('Scheduler ticking; last tick %s.', $last)];
     }
 
-    private static function age(int $seconds): string
+    /** The relative wording the scheduler's Health checks share: "5 min", "3 h", "2 d". */
+    public static function age(int $seconds): string
     {
         if ($seconds < 3600) {
             return sprintf('%d min', intdiv($seconds, 60));
