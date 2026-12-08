@@ -221,6 +221,8 @@ use Thallo\Core\Content\Retention\VersionPruner;
 use Thallo\Core\Content\Schema\Migration\SchemaProjector;
 use Thallo\Core\Content\Scheduling\ScheduleRunner;
 use Thallo\Core\Content\Scheduling\SchedulerHeartbeat;
+use Thallo\Core\Content\Scheduling\SchedulerOutcomeRecorder;
+use Thallo\Core\Content\Scheduling\SchedulerOutcomeStore;
 use Thallo\Core\Content\Seo\CanonicalProjector;
 use Thallo\Core\Content\Seo\EngineSeoHeadProvider;
 use Thallo\Core\Content\Routing\RootMountGuard;
@@ -293,6 +295,8 @@ use Glueful\Database\Connection;
 use Glueful\Database\Execution\QueryExecutor;
 use Glueful\Database\Migrations\MigrationPriority;
 use Glueful\Events\EventService;
+use Glueful\Events\Scheduler\ScheduledJobFailed;
+use Glueful\Events\Scheduler\ScheduledJobSucceeded;
 use Glueful\Permissions\PermissionManager;
 use Thallo\Collections\Events\CollectionCreated;
 use Thallo\Collections\Events\CollectionDropped;
@@ -2944,6 +2948,18 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => true,
                 'autowire' => true,
             ],
+            // Each scheduled task's latest outcome (scheduler failures design, "Recording"): the
+            // serialized store and the listener on the framework's outcome events.
+            SchedulerOutcomeStore::class => [
+                'class' => SchedulerOutcomeStore::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            SchedulerOutcomeRecorder::class => [
+                'class' => SchedulerOutcomeRecorder::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
             // Platform-payments-settings spec Task 2: the encrypted write/read surface over the
             // unscoped SystemChannel for payvia.* gateway credentials — SystemChannel and
             // EncryptionService both autowire (constructor injection only, no container lookups
@@ -3999,6 +4015,10 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
         $listeners[DomainReverificationFailed::class][] = DomainReverificationAuditListener::class;
         $listeners[DomainRevoked::class][] = DomainReverificationAuditListener::class;
         $listeners[DomainReverified::class][] = DomainReverificationAuditListener::class;
+
+        // Scheduled-task outcomes (framework 1.107) → each task's latest outcome, for Health.
+        $listeners[ScheduledJobSucceeded::class][] = SchedulerOutcomeRecorder::class;
+        $listeners[ScheduledJobFailed::class][] = SchedulerOutcomeRecorder::class;
 
         foreach ($listeners as $eventClass => $serviceIds) {
             foreach ($serviceIds as $serviceId) {
