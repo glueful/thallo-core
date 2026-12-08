@@ -1,0 +1,1 @@
+function e(e){e.invalidateQueries({key:[`commerce-stock-movements`]}),e.invalidateQueries({key:[`commerce-stock-write-offs`]})}export{e as t};
