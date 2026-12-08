@@ -36,8 +36,8 @@ final class SchedulerOutcomes
         } elseif ($failure === null || $t > $failure) {
             $failure = $t;
             $row['last_error'] = self::normalizeError((string) ($outcome['error'] ?? ''));
-            $row['last_exception_class'] = (string) ($outcome['exception_class'] ?? '');
-            $row['last_failure_phase'] = (string) ($outcome['phase'] ?? '');
+            $row['last_exception_class'] = self::stringOrNull($outcome['exception_class'] ?? null);
+            $row['last_failure_phase'] = self::stringOrNull($outcome['phase'] ?? null);
             $release = $outcome['release_error'] ?? null;
             $row['last_release_error'] = $release === null ? null : self::normalizeError((string) $release);
         }
@@ -58,6 +58,12 @@ final class SchedulerOutcomes
         $collapsed = trim((string) preg_replace('/\s+/u', ' ', mb_scrub($raw, 'UTF-8')));
 
         return mb_substr($collapsed, 0, self::MAX_ERROR_LENGTH);
+    }
+
+    /** NULL for a missing or empty detail, so the nullable column says "not known". */
+    private static function stringOrNull(mixed $value): ?string
+    {
+        return $value === null || (string) $value === '' ? null : (string) $value;
     }
 
     private static function intOrNull(mixed $value): ?int
