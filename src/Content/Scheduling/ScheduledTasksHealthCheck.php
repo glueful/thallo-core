@@ -117,7 +117,7 @@ final class ScheduledTasksHealthCheck
                 '%s failed %s: %s',
                 $label,
                 self::when($row['last_failure_us'] ?? null, $now),
-                (string) ($row['last_error'] ?? ''),
+                self::sentence((string) ($row['last_error'] ?? '')),
             );
             $issue .= isset($row['last_success_us'])
                 ? sprintf(' Last succeeded %s.', self::when($row['last_success_us'], $now))
@@ -131,6 +131,20 @@ final class ScheduledTasksHealthCheck
         }
 
         return $issues;
+    }
+
+    /**
+     * The error as a sentence, so the fixed copy after it reads apart from it: a period added
+     * unless it already ends in . ! or ?, and "(no error message)" for an empty one.
+     */
+    private static function sentence(string $error): string
+    {
+        $error = trim($error);
+        if ($error === '') {
+            return '(no error message).';
+        }
+
+        return preg_match('/[.!?]$/u', $error) === 1 ? $error : $error . '.';
     }
 
     /** The heartbeat's relative wording ("5 min ago"), for a microsecond timestamp. */
