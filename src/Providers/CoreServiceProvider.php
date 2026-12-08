@@ -220,6 +220,7 @@ use Thallo\Core\Content\Repositories\VersionRepository;
 use Thallo\Core\Content\Retention\VersionPruner;
 use Thallo\Core\Content\Schema\Migration\SchemaProjector;
 use Thallo\Core\Content\Scheduling\ScheduleRunner;
+use Thallo\Core\Content\Scheduling\ScheduledTasksHealthCheck;
 use Thallo\Core\Content\Scheduling\SchedulerHeartbeat;
 use Thallo\Core\Content\Scheduling\SchedulerOutcomeRecorder;
 use Thallo\Core\Content\Scheduling\SchedulerOutcomeStore;
@@ -2952,6 +2953,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             // serialized store and the listener on the framework's outcome events.
             SchedulerOutcomeStore::class => [
                 'class' => SchedulerOutcomeStore::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            ScheduledTasksHealthCheck::class => [
+                'class' => ScheduledTasksHealthCheck::class,
                 'shared' => true,
                 'autowire' => true,
             ],

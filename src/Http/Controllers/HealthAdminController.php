@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Http\Controllers;
 
+use Thallo\Core\Content\Scheduling\ScheduledTasksHealthCheck;
 use Thallo\Core\Content\Scheduling\SchedulerHeartbeat;
 use Thallo\Core\Http\DTOs\Responses\HealthResultData;
 use Glueful\Bootstrap\ApplicationContext;
@@ -26,6 +27,7 @@ final class HealthAdminController
     public function __construct(
         private readonly ApplicationContext $context,
         private readonly SchedulerHeartbeat $heartbeat,
+        private readonly ScheduledTasksHealthCheck $scheduledTasks,
     ) {
     }
 
@@ -47,6 +49,8 @@ final class HealthAdminController
         }
         // Thallo's own check: is anything ticking the scheduler? (config/schedule.php jobs)
         $checks[] = self::shapeCheck('scheduler', $this->heartbeat->check());
+        // Which scheduled tasks are failing now, and whether that can be told at all.
+        $checks[] = self::shapeCheck('scheduled_tasks', $this->scheduledTasks->check());
 
         $root = base_path($this->context, '');
 
@@ -70,7 +74,8 @@ final class HealthAdminController
     }
 
     /**
-     * The page's verdict: error when any check errs, warning when any warns, otherwise ok.
+     * The page's verdict: error when any check errs, warning when any warns or can't tell
+     * (`unknown`), otherwise ok.
      *
      * @param list<array{status:string}> $checks
      */
@@ -80,7 +85,13 @@ final class HealthAdminController
         if (in_array('error', $statuses, true)) {
             return 'error';
         }
-        return in_array('warning', $statuses, true) ? 'warning' : 'ok';
+        foreach (['warning', 'unknown'] as $softer) {
+            if (in_array($softer, $statuses, true)) {
+                return 'warning';
+            }
+        }
+
+        return 'ok';
     }
 
     /**
