@@ -658,6 +658,7 @@ final class FieldValidator
                 $registry?->capabilitiesFor($type) ?? StyleCapabilities::none(),
                 $this->styleClasses?->snapshot(),
                 $registry?->targetsFor($type),
+                literals: true,
             );
             if ($settingsErrors !== []) {
                 foreach ($settingsErrors as $settingsPath => $message) {

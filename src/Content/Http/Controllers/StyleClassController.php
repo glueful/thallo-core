@@ -309,7 +309,7 @@ final class StyleClassController
      */
     private function style(array $style): array
     {
-        [$clean, $errors] = $this->settings->validate(['style' => $style], StyleCapabilities::all());
+        [$clean, $errors] = $this->settings->validate(['style' => $style], StyleCapabilities::all(), literals: true);
         $out = [];
         foreach ($errors as $path => $message) {
             $out[preg_replace('/^settings\./', '', $path) ?? $path] = $message;
