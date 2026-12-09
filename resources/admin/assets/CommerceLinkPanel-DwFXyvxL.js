@@ -1,0 +1,1 @@
+import{T as e,U as t,_ as n}from"./vue.runtime.esm-bundler-B1EPD5PH.js";import{t as r}from"./ProductEntryLinkPanel-Dl8P2B2z.js";var i=e({__name:`CommerceLinkPanel`,props:{entryUuid:{}},setup(e){return(i,a)=>(t(),n(r,{mode:`entry`,"entry-uuid":e.entryUuid},null,8,[`entry-uuid`]))}});export{i as default};
