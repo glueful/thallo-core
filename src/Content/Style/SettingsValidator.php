@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Style;
 
+use Thallo\Contracts\Style\LiteralValue;
 use Thallo\Contracts\Style\PropertyDefinition;
 use Thallo\Contracts\Style\StyleCapabilities;
 use Thallo\Contracts\Style\StyleClassSnapshot;
@@ -27,7 +28,13 @@ final class SettingsValidator
     private const DATA_ATTR = '/\Adata-[a-z][a-z0-9-]{0,63}\z/';
     private const RESERVED_ATTR_PREFIX = 'data-thallo-';
 
+    /** Whether the record being validated is a block's, the only place a custom length lands. */
+    private bool $literals = false;
+
     /**
+     * @param bool $literals true for a block's style record (its style, parts and style classes): a
+     *        custom length (custom style values spec §4.1) is admitted there only. Page styles, region
+     *        frames and layout frames leave it false and refuse one.
      * @return array{0: array<string,mixed>, 1: array<string,string>}
      */
     public function validate(
@@ -35,6 +42,25 @@ final class SettingsValidator
         StyleCapabilities $caps,
         ?StyleClassSnapshot $classes = null,
         ?StyleTargets $targets = null,
+        bool $literals = false,
+    ): array {
+        $previous = $this->literals;
+        $this->literals = $literals;
+        try {
+            return $this->validateSettings($settings, $caps, $classes, $targets);
+        } finally {
+            $this->literals = $previous;
+        }
+    }
+
+    /**
+     * @return array{0: array<string,mixed>, 1: array<string,string>}
+     */
+    private function validateSettings(
+        mixed $settings,
+        StyleCapabilities $caps,
+        ?StyleClassSnapshot $classes,
+        ?StyleTargets $targets,
     ): array {
         if ($settings === null || $settings === []) {
             return [[], []];
@@ -234,14 +260,15 @@ final class SettingsValidator
             return [null, 'must be a typed value {type, value}'];
         }
         $kind = ValueKind::tryFrom($value['type']);
-        if ($kind === ValueKind::Literal) {
-            return [null, 'reserved value kind "literal"'];
-        }
         if ($kind === null) {
             return [null, sprintf('unknown value kind "%s"', $value['type'])];
         }
         if (!$def->accepts($kind)) {
             return [null, sprintf('expects a %s', self::expected($def))];
+        }
+        if ($kind === ValueKind::Literal) {
+            // One rule set with the renderer's read (custom style values spec §4).
+            return $this->literals ? LiteralValue::check($def->path, $value) : [null, 'custom values are for blocks'];
         }
         if ($kind === ValueKind::Reset) {
             return [['type' => 'reset'], null];
