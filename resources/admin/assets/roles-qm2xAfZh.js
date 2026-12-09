@@ -1,1 +1,0 @@
-import{T as e,U as t,_ as n}from"./vue.runtime.esm-bundler-B1EPD5PH.js";import{t as r}from"./roles-rmvxnL7U.js";var i=e({__name:`roles`,setup(e){return(e,i)=>(t(),n(r))}});export{i as default};
