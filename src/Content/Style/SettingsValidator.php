@@ -137,6 +137,12 @@ final class SettingsValidator
                 $errors["{$at}.{$path}"] = $refusal;
                 continue;
             }
+            // Gradient backgrounds spec: the whole group is a block's — a page style or a frame
+            // refuses Fade to and the direction presets as it refuses a typed value.
+            if (!$this->literals && in_array($path, StyleSchema::GRADIENT_PATHS, true)) {
+                $errors["{$at}.{$path}"] = 'custom values are for blocks';
+                continue;
+            }
             [$cleanValue, $error, $breakpoint] = $def->responsive
                 ? $this->validateResponsive($def, $value)
                 : [...$this->validateSingle($def, $value), null];
@@ -147,6 +153,19 @@ final class SettingsValidator
             if ($cleanValue !== null) {
                 $this->set($clean, $path, $cleanValue);
             }
+        }
+        // A blend's end before its start, both set in this one record, is refused. A pair that
+        // only crosses once layers combine (a class's start, a block's end) is allowed and drawn
+        // as a hard edge at the start: no one record can see the other.
+        $start = $clean['gradient']['from_stop'] ?? null;
+        $end = $clean['gradient']['to_stop'] ?? null;
+        if (
+            is_array($start) && is_array($end)
+            && ($start['type'] ?? null) === 'literal' && ($end['type'] ?? null) === 'literal'
+            && $end['number'] < $start['number']
+        ) {
+            $errors["{$at}.gradient.to_stop"] = 'must not be before the blend start';
+            unset($clean['gradient']['to_stop']);
         }
         return [$clean, $errors];
     }
