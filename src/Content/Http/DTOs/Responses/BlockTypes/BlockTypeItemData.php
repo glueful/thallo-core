@@ -41,6 +41,8 @@ final class BlockTypeItemData implements ResponseData
         public readonly array $custom_targets = [],
         /** @var list<string> The ones its template draws the older way, where Custom is shown disabled. */
         public readonly array $custom_unsupported = [],
+        /** @var array<string,mixed> Part => the stacks of targets it is drawn over on one element, highest first. */
+        public readonly array $drawn_over = [],
     ) {
     }
 }
