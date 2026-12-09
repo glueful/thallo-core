@@ -1084,7 +1084,8 @@ final class StarterBlockTypes
                     'spacing', 'visibility', 'layout.item', 'colors', 'border', 'radius', 'shadow',
                 ],
                 'style_targets' => StyleTargets::root('box', ['spacing', 'visibility', 'layout.item'], [
-                    'targets' => ['content' => ['kind' => 'box', 'optional' => true]],
+                    // No custom values: the included template takes classes only (see shortcode.twig).
+                    'targets' => ['content' => ['kind' => 'box', 'optional' => true, 'custom' => false]],
                     'map' => [
                         'colors' => 'content', 'border' => 'content',
                         'radius' => 'content', 'shadow' => 'content',
