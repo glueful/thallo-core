@@ -37,6 +37,8 @@ final class BlockTypeItemData implements ResponseData
         public readonly ?array $starter_content = null,
         /** @var array<string,mixed>|null What the block (`block`) and each part (`parts`) offer, expanded, in schema order. */
         public readonly ?array $style_paths = null,
+        /** @var list<string> The targets and parts the active theme's template can give custom lengths to. */
+        public readonly array $custom_targets = [],
     ) {
     }
 }
