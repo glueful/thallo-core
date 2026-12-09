@@ -104,7 +104,9 @@ final class PreviewController
         if ($accent !== null && ($accent = ThemeColors::normalizeSiteAccent($accent)) === null) {
             return Response::validation(['accent' => 'unknown accent color']);
         }
-        if ($neutral !== null && ThemeColors::normalizeNeutral($neutral) === null) {
+        // `custom` is a neutral as a save takes it (custom palette spec): its colours come from the
+        // pending palette, or the saved one, as the render already resolves it.
+        if ($neutral !== null && $neutral !== 'custom' && ThemeColors::normalizeNeutral($neutral) === null) {
             return Response::validation(['neutral' => 'unknown neutral color']);
         }
 
