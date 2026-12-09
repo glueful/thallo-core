@@ -70,6 +70,9 @@ final class UpdateGeneralSettingsData implements RequestData
         /** @var string|null Page ground: plain | tinted; enum-validated in the controller. */
         #[Rule('string')]
         public readonly ?string $theme_background = null,
+        /** @var string|null Colour mode: system | light | dark; enum-validated in the controller. */
+        #[Rule('string')]
+        public readonly ?string $theme_color_mode = null,
         /** @var string|null Custom neutral: JSON {bg,surface,surface_2,ink,muted,line} of hex; '' resets it. */
         #[Rule('string')]
         public readonly ?string $theme_neutral_custom = null,

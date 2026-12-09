@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Settings;
 
+use Thallo\Contracts\Settings\ColorModeSetting;
 use Thallo\Contracts\Settings\ThemeAppearanceProvider;
 
 /**
@@ -12,7 +13,7 @@ use Thallo\Contracts\Settings\ThemeAppearanceProvider;
  * downstream in ThemeAppearanceSource so an out-of-enum DB row falls back + logs
  * rather than throwing here.
  */
-final class EngineThemeAppearanceProvider implements ThemeAppearanceProvider
+final class EngineThemeAppearanceProvider implements ThemeAppearanceProvider, ColorModeSetting
 {
     public function __construct(private readonly GeneralSettings $settings)
     {
@@ -49,5 +50,10 @@ final class EngineThemeAppearanceProvider implements ThemeAppearanceProvider
     public function background(): string
     {
         return $this->settings->themeBackground();
+    }
+
+    public function colorMode(): string
+    {
+        return $this->settings->themeColorMode();
     }
 }

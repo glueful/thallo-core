@@ -55,6 +55,8 @@ final class GeneralSettings
         'theme_font_text_family'     => ['thallo.theme.font_text_family', 'string', ''],
         'theme_font_headings_family' => ['thallo.theme.font_headings_family', 'string', ''],
         'theme_background'  => ['thallo.theme.background', 'string', 'plain'],
+        // Colour mode: system | light | dark. No row ⇒ the install default (THALLO_COLOR_MODE_ENABLED).
+        'theme_color_mode'  => ['theme.color_mode.default', 'string', 'system'],
         // The palette (custom palette spec §2): JSON values, '' when unset; read by PaletteSettings.
         'theme_neutral_custom' => ['thallo.theme.neutral_custom', 'string', ''],
         'theme_dark_base'   => ['thallo.theme.dark_base', 'string', ''],
@@ -179,6 +181,17 @@ final class GeneralSettings
         return (string) $this->value('theme_background');
     }
 
+    /** The effective colour mode: the stored choice, else the install default; junk reads as the default. */
+    public function themeColorMode(): string
+    {
+        $mode = (string) $this->value('theme_color_mode');
+        if (in_array($mode, \Thallo\Contracts\Settings\ColorModeSetting::ALL, true)) {
+            return $mode;
+        }
+        $default = (string) config($this->context, 'theme.color_mode.default', 'system');
+        return in_array($default, \Thallo\Contracts\Settings\ColorModeSetting::ALL, true) ? $default : 'system';
+    }
+
     /**
      * The RAW stored theme override — null when no DB row (env applies). The
      * homepageEntryOverride() mirror: providers must never surface the env
@@ -250,6 +263,7 @@ final class GeneralSettings
         foreach (array_keys(self::DEFS) as $key) {
             $out[$key] = $this->value($key);
         }
+        $out['theme_color_mode'] = $this->themeColorMode();
 
         return $out;
     }
