@@ -1,0 +1,1 @@
+import{E as e}from"./vue.runtime.esm-bundler-B1EPD5PH.js";function t(){let t=e()?.vnode?.scopeId;return t?{[t]:``}:{}}export{t};

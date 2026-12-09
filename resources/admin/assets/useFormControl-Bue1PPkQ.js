@@ -1,0 +1,1 @@
+import{Tt as e,h as t}from"./vue.runtime.esm-bundler-B1EPD5PH.js";import{i as n}from"./dist-C_4dzhWu.js";function r(r){return t(()=>e(r)?!!n(r)?.closest(`form`):!0)}export{r as t};
