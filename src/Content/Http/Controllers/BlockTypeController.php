@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Http\Controllers;
 
 use Thallo\Core\Content\Blocks\ContributedBlockTypeReconciler;
+use Thallo\Contracts\Style\BlockTemplateLayering;
 use Thallo\Contracts\Style\BlockTemplateTargetCheck;
 use Thallo\Contracts\Style\StyleTargets;
 use Thallo\Core\Content\Blocks\BlockFactory;
@@ -139,11 +140,22 @@ final class BlockTypeController
             // list it rides on must still load.
             $custom = ['supported' => [], 'unsupported' => []];
         }
+        // What each part is drawn over on one element (gradient backgrounds): the inspector shows a
+        // part's gradient composed over theirs. Advice too: a failing check lists nothing.
+        $drawnOver = [];
+        try {
+            if ($this->templateCheck instanceof BlockTemplateLayering) {
+                $drawnOver = $this->templateCheck->drawnOver((string) $row['slug']);
+            }
+        } catch (\Throwable) {
+            $drawnOver = [];
+        }
         // `custom_unsupported`: targets a template draws the older way, where the inspector shows
         // Custom disabled with the reason. A target in neither list is offered nothing.
         return $row + [
             'custom_targets' => $custom['supported'],
             'custom_unsupported' => $custom['unsupported'],
+            'drawn_over' => $drawnOver,
         ];
     }
 
