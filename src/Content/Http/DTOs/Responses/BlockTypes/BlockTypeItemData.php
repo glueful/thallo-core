@@ -39,6 +39,8 @@ final class BlockTypeItemData implements ResponseData
         public readonly ?array $style_paths = null,
         /** @var list<string> The targets and parts the active theme's template can give custom lengths to. */
         public readonly array $custom_targets = [],
+        /** @var list<string> The ones its template draws the older way, where Custom is shown disabled. */
+        public readonly array $custom_unsupported = [],
     ) {
     }
 }

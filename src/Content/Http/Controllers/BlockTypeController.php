@@ -105,7 +105,8 @@ final class BlockTypeController
     /**
      * A block type row as the admin reads it: what it offers (`style_paths`) and which of its
      * targets the active theme's template can give custom lengths to (`custom_targets`, custom style
-     * values spec §3.6 — the inspector offers Custom only there).
+     * values spec §3.6 — the inspector offers Custom only there) and which it draws the older way
+     * (`custom_unsupported`, where Custom is shown disabled).
      *
      * @param array<string,mixed>|null $row
      * @return array<string,mixed>|null
@@ -116,7 +117,7 @@ final class BlockTypeController
         if ($row === null) {
             return null;
         }
-        $custom = [];
+        $custom = ['supported' => [], 'unsupported' => []];
         try {
             $declared = $row['style_targets'] ?? null;
             if ($this->templateCheck !== null && is_array($declared)) {
@@ -130,12 +131,17 @@ final class BlockTypeController
                     (string) $row['slug'],
                     StyleTargets::fromDeclaration($declared),
                     array_values(array_unique($children)),
-                )['supported'];
+                );
             }
         } catch (\InvalidArgumentException) {
             // A declaration the contract no longer parses offers nothing (as style_paths does).
         }
-        return $row + ['custom_targets' => $custom];
+        // `custom_unsupported`: targets a template draws the older way, where the inspector shows
+        // Custom disabled with the reason. A target in neither list is offered nothing.
+        return $row + [
+            'custom_targets' => $custom['supported'],
+            'custom_unsupported' => $custom['unsupported'],
+        ];
     }
 
     private function isCodeDeclared(string $slug): bool
