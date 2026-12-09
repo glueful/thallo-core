@@ -76,6 +76,19 @@ final class GeneralSettingsController
     }
 
     /**
+     * The colour mode to store: what was sent, except a site that never chose keeps following the
+     * install default (THALLO_COLOR_MODE_ENABLED) when the page sends back the value it was shown.
+     */
+    private function colorModeToStore(?string $mode): ?string
+    {
+        if ($mode === null) {
+            return null;
+        }
+        $unchosen = $this->settings->storedValue('theme_color_mode') === null;
+        return $unchosen && $mode === $this->settings->themeColorMode() ? null : $mode;
+    }
+
+    /**
      * The site's identity as every rendered page shows it.
      *
      * @return list<string>
@@ -125,6 +138,7 @@ final class GeneralSettingsController
             $this->settings->themeBackground(),
             $this->settings->themeFontTextFamily(),
             $this->settings->themeFontHeadingsFamily(),
+            $this->settings->themeColorMode(),
         ];
         $identityBefore = $this->identity();
         $paletteBefore = $this->palette?->palette()->fingerprint();
@@ -205,6 +219,7 @@ final class GeneralSettingsController
             'theme_radius' => $input->theme_radius,
             'theme_font' => $input->theme_font,
             'theme_background' => $input->theme_background,
+            'theme_color_mode' => $this->colorModeToStore($input->theme_color_mode),
             'site_name' => $input->site_name,
             'site_preview_url' => $input->site_preview_url,
             'default_per_page' => $input->default_per_page,
@@ -236,6 +251,7 @@ final class GeneralSettingsController
             $this->settings->themeBackground(),
             $this->settings->themeFontTextFamily(),
             $this->settings->themeFontHeadingsFamily(),
+            $this->settings->themeColorMode(),
         ];
         if (
             ($input->theme_accent !== null && $this->settings->themeAccent() !== $accentBefore)
@@ -367,6 +383,12 @@ final class GeneralSettingsController
         }
         if ($input->theme_background !== null && ThemeDesign::normalizeBackground($input->theme_background) === null) {
             $errors['theme_background'] = 'unknown page background';
+        }
+        if (
+            $input->theme_color_mode !== null
+            && !in_array($input->theme_color_mode, \Thallo\Contracts\Settings\ColorModeSetting::ALL, true)
+        ) {
+            $errors['theme_color_mode'] = 'unknown colour mode';
         }
 
         // A non-empty admin URL must be absolute http(s) — relative values
