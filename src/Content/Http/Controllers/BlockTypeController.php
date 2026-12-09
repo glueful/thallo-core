@@ -133,8 +133,11 @@ final class BlockTypeController
                     array_values(array_unique($children)),
                 );
             }
-        } catch (\InvalidArgumentException) {
-            // A declaration the contract no longer parses offers nothing (as style_paths does).
+        } catch (\Throwable) {
+            // A declaration the contract no longer parses offers nothing (as style_paths does), and
+            // so does a check that fails: what a template offers is the inspector's advice, and the
+            // list it rides on must still load.
+            $custom = ['supported' => [], 'unsupported' => []];
         }
         // `custom_unsupported`: targets a template draws the older way, where the inspector shows
         // Custom disabled with the reason. A target in neither list is offered nothing.
