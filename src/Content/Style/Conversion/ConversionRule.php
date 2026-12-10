@@ -16,6 +16,8 @@ final readonly class ConversionRule
     public const CONVERT = 'convert';
     public const KEEP = 'keep';
     public const UNMAPPABLE = 'unmappable';
+    /** A rule that weighs the whole block, once per block, whichever of its fields is present. */
+    public const BLOCK = 'block';
 
     /**
      * @param (\Closure(mixed $value, array<string,mixed> $data): ConversionOutcome)|null $fn
@@ -38,6 +40,19 @@ final readonly class ConversionRule
         return new self($blockType, $field, self::CONVERT, $fn, null, null, null);
     }
 
+    /**
+     * A block-level rule (overlay control spec, Part 3): the closure sees the field's value, the
+     * block's data and a {@see BlockConversionContext} (its own settings, its classes' styles and
+     * a verdict on its template) and answers `moved` or `retained`. Register it under every field
+     * it covers: it runs once per block, on the first of them present.
+     *
+     * @param \Closure(mixed $value, array<string,mixed> $data, BlockConversionContext $ctx): ConversionOutcome $fn
+     */
+    public static function convertBlock(string $blockType, string $field, \Closure $fn): self
+    {
+        return new self($blockType, $field, self::BLOCK, $fn, null, null, null);
+    }
+
     public static function keep(string $blockType, string $field): self
     {
         return new self($blockType, $field, self::KEEP, null, null, null, null);
@@ -58,10 +73,11 @@ final readonly class ConversionRule
     }
 
     /** @param array<string,mixed> $data */
-    public function apply(mixed $value, array $data): ConversionOutcome
+    public function apply(mixed $value, array $data, ?BlockConversionContext $ctx = null): ConversionOutcome
     {
         return match ($this->kind) {
             self::CONVERT => ($this->fn)($value, $data),
+            self::BLOCK => ($this->fn)($value, $data, $ctx ?? new BlockConversionContext([], [], false)),
             self::KEEP => ConversionOutcome::kept(),
             default => ConversionOutcome::unmappable((string) $this->reason),
         };

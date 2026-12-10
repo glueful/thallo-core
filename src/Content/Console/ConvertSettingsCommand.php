@@ -65,12 +65,14 @@ final class ConvertSettingsCommand extends BaseCommand
         $report->write($reportPath);
         $counts = $report->counts();
         $this->line(sprintf(
-            'Documents pending: %d. Fields: converted %d, kept %d, superseded %d, discarded %d, unmappable %d.',
+            'Documents pending: %d. Fields: converted %d, kept %d, superseded %d, discarded %d, retained %d, '
+                . 'unmappable %d.',
             $evaluation['pending'],
             $counts['converted'],
             $counts['kept'],
             $counts['superseded'],
             $counts['discarded'],
+            $counts['retained'],
             $counts['unmappable'],
         ));
         $this->line("Report: {$reportPath}");

@@ -27,6 +27,19 @@ final class FieldValidator
     /** True for the validator `forLayouts()` makes: field blocks are accepted. */
     private bool $forLayouts = false;
 
+    /**
+     * Data keys a block type no longer defines that stay accepted for a deprecation cycle
+     * (overlay control spec, Part 3): the Container's Content-tab Overlay retired into its style
+     * settings, and the default template still draws these, so an import or an API write keeps
+     * them. The editor no longer offers them. Removed with the template's fallback.
+     */
+    private const DEPRECATED_DATA = [
+        'container' => [
+            'overlay' => ['none', 'light', 'dark'],
+            'overlay_opacity' => ['25', '50', '75'],
+        ],
+    ];
+
     /** @var list<string>|null field block slugs, read once per validate() call */
     private ?array $layoutOnly = null;
 
@@ -650,6 +663,14 @@ final class FieldValidator
                 }
                 continue;
             }
+            $deprecated = self::deprecatedData($type, $schemas[$type], $data);
+            if ($deprecated['errors'] !== []) {
+                foreach ($deprecated['errors'] as $key => $message) {
+                    $errors["{$path}.{$key}"] = $message;
+                }
+                continue;
+            }
+            $cleanData += $deprecated['data'];
             // Settings (visual builder spec §1): validated against the style contract and the
             // block type's capabilities; normalised so every stored block carries the key.
             $registry = $this->styleRegistry();
@@ -674,6 +695,32 @@ final class FieldValidator
             ])->toArray();
         }
         return [$clean, $errors];
+    }
+
+    /**
+     * The deprecated keys `$data` carries that the type's schema no longer defines: kept when the
+     * value is one the template still draws, refused otherwise. A key the schema still defines was
+     * validated as a field already.
+     *
+     * @param array<string,mixed> $data
+     * @return array{data: array<string,string>, errors: array<string,string>}
+     */
+    private static function deprecatedData(string $type, ContentTypeSchema $schema, array $data): array
+    {
+        $out = ['data' => [], 'errors' => []];
+        $defined = array_map(static fn (FieldDefinition $f): string => $f->name, $schema->fields());
+        foreach (self::DEPRECATED_DATA[$type] ?? [] as $key => $allowed) {
+            if (in_array($key, $defined, true) || !array_key_exists($key, $data) || $data[$key] === null) {
+                continue;
+            }
+            $value = $data[$key];
+            if (!is_scalar($value) || !in_array((string) $value, $allowed, true)) {
+                $out['errors'][$key] = 'must be one of: ' . implode(', ', $allowed);
+                continue;
+            }
+            $out['data'][$key] = (string) $value;
+        }
+        return $out;
     }
 
     /**
