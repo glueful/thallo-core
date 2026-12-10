@@ -23,15 +23,28 @@ final class ConversionStages
 
     /**
      * @param array<string,mixed> $fields a document's fields (with or without a `_schema` stamp)
+     * @param string|null $sourceId only the stages that read this source
      * @return list<ConversionStage> in order
      */
-    public function pending(array $fields): array
+    public function pending(array $fields, ?string $sourceId = null): array
     {
-        $done = self::completed($fields);
         return array_values(array_filter(
             $this->stages,
-            static fn (ConversionStage $s): bool => !in_array($s->name, $done, true),
+            static fn (ConversionStage $s): bool => ($sourceId === null || $s->reads($sourceId))
+                && $s->isPending($fields),
         ));
+    }
+
+    /** @return list<string> every source some stage reads, in first-seen order */
+    public function sources(): array
+    {
+        $ids = [];
+        foreach ($this->stages as $stage) {
+            foreach ($stage->sources as $id) {
+                $ids[$id] = true;
+            }
+        }
+        return array_keys($ids);
     }
 
     /**

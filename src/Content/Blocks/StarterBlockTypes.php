@@ -158,11 +158,9 @@ final class StarterBlockTypes
                         'group' => 'Background'],
                     ['name' => 'bg_position', 'type' => 'enum',
                         'enum' => ['center', 'top', 'bottom', 'left', 'right'], 'group' => 'Background'],
-                    // The overlay is a choice and an opacity step (spec §7.2), never a colour.
-                    ['name' => 'overlay', 'type' => 'enum', 'enum' => ['none', 'light', 'dark'],
-                        'group' => 'Background'],
-                    ['name' => 'overlay_opacity', 'type' => 'enum', 'enum' => ['25', '50', '75'],
-                        'group' => 'Background'],
+                    // The Overlay and its opacity are style settings now (overlay control spec,
+                    // Part 3): an upgrade moves each Container's into its style, and the template
+                    // still draws a left-behind one for this release cycle.
                     // Width, height, alignment and the flex fields are gone: they are layout
                     // settings now (container-layout spec §4), responsive and resettable.
                     // Ungrouped → always-visible nested region.

@@ -7,12 +7,13 @@ namespace Thallo\Core\Content\Style\Conversion;
 /**
  * The dry run's diagnostics (visual builder spec §7.3): one JSON line per legacy field seen,
  * with a source-generic identity (source type, id and revision, locale, block id, field), the
- * old value, its status — converted, kept, unmappable, superseded, discarded — a reason, the
+ * old value, its status — converted, kept, unmappable, superseded, discarded, retained (kept
+ * where moving it is not proven to draw the same: reported, never blocking) — a reason, the
  * document hash the decision must match, and the converter version.
  */
 final class DiagnosticsReport
 {
-    public const STATUSES = ['converted', 'kept', 'unmappable', 'superseded', 'discarded', 'changed'];
+    public const STATUSES = ['converted', 'kept', 'unmappable', 'superseded', 'discarded', 'retained', 'changed'];
 
     /** @var list<array<string,mixed>> */
     private array $lines = [];

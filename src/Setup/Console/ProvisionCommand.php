@@ -490,6 +490,15 @@ final class ProvisionCommand extends BaseCommand
                     $result['converted'],
                     $reportPath,
                 ));
+                // Kept where moving them is not proven to draw the same: listed, never blocking.
+                $retained = $evaluation['report']->counts()['retained'] ?? 0;
+                if ($retained > 0) {
+                    $this->warning(sprintf(
+                        'Settings conversion: %d block fields kept where moving them could change a page; '
+                            . 'the report lists each with its reason.',
+                        $retained,
+                    ));
+                }
             }
         } catch (\Throwable $e) {
             $this->error('Provision stopped: settings conversion failed (' . $e->getMessage() . ').');

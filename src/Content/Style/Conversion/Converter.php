@@ -4,17 +4,21 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Style\Conversion;
 
+use Thallo\Contracts\Style\ShippedTemplateCheck;
 use Thallo\Contracts\Style\StyleSchema;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\Sources\DocumentRef;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
+use Thallo\Core\Content\Style\Classes\StyleClassRepository;
 
 /**
  * Converts one document's legacy presentation fields into typed settings (visual builder spec
  * §7.2–7.3): every block of a type a pending stage touches has each ruled field converted,
  * kept, discarded, superseded (an explicit settings value already exists and wins) or reported
  * unmappable — resolved through a decision keyed by the diagnostic identity and the document
- * hash. A document is stamped with the settings schema version and the completed stages.
+ * hash. A block-level rule weighs the whole block once and moves its fields or retains them. A
+ * document is stamped with the settings schema version and the completed stamp-based stages; a
+ * stamp alone is never a change worth writing.
  */
 final class Converter
 {
@@ -23,8 +27,32 @@ final class Converter
     /** @var array<string, list<string>>|null block type slug => blocks-typed field names */
     private ?array $regions = null;
 
-    public function __construct(private readonly BlockTypeRepository $blockTypes)
+    /** @var array<string, bool> block type slug => renders with its shipped template */
+    private array $shipped = [];
+
+    /** @var array<string, array<string,mixed>>|null style class id => its style */
+    private ?array $classStyles = null;
+
+    /** The workspace the documents being converted belong to (null on a single site). */
+    private ?string $workspace = null;
+
+    public function __construct(
+        private readonly BlockTypeRepository $blockTypes,
+        private readonly ?StyleClassRepository $classes = null,
+        private readonly ?ShippedTemplateCheck $templates = null,
+    ) {
+    }
+
+    /**
+     * Start on a workspace's documents: what was read for another workspace — its block types,
+     * its style classes, its template verdicts — is never reused.
+     */
+    public function forWorkspace(?string $workspace): void
     {
+        $this->workspace = $workspace;
+        $this->regions = null;
+        $this->shipped = [];
+        $this->classStyles = null;
     }
 
     /** @param list<ConversionStage> $stages the document's pending stages, in order */
@@ -54,8 +82,12 @@ final class Converter
             );
         }
         $names = array_map(static fn (ConversionStage $s): string => $s->name, $stages);
-        if ($names !== []) {
-            $done = array_values(array_unique([...ConversionStages::completed($ref->fields), ...$names]));
+        $stamped = array_values(array_map(
+            static fn (ConversionStage $s): string => $s->name,
+            array_filter($stages, static fn (ConversionStage $s): bool => $s->stamped()),
+        ));
+        if ($stamped !== []) {
+            $done = array_values(array_unique([...ConversionStages::completed($ref->fields), ...$stamped]));
             $fields['_schema'] = ['settings' => StyleSchema::VERSION, 'conversions' => $done];
             $changed = $changed || ($ref->fields['_schema'] ?? null) !== $fields['_schema'];
         }
@@ -92,8 +124,28 @@ final class Converter
             $settings = is_array($block['settings'] ?? null) ? $block['settings'] : [];
             $blockId = is_string($block['id'] ?? null) ? $block['id'] : "#{$i}";
             foreach ($stages as $stage) {
+                $weighed = false;
                 foreach ($stage->rulesFor($type) as $field => $rule) {
                     if (!array_key_exists($field, $data)) {
+                        continue;
+                    }
+                    if ($rule->kind === ConversionRule::BLOCK) {
+                        if (!$weighed) {
+                            $weighed = true;
+                            $this->applyBlockRule(
+                                $stage,
+                                $rule,
+                                $field,
+                                $blockId,
+                                $type,
+                                $data,
+                                $settings,
+                                $ref,
+                                $hash,
+                                $report,
+                                $changed,
+                            );
+                        }
                         continue;
                     }
                     $this->applyRule(
@@ -226,6 +278,86 @@ final class Converter
     }
 
     /**
+     * A block-level rule, once per block: `moved` writes its settings as given (the rule weighed
+     * what the block holds, so no superseded shortcut) and removes its fields; `retained` keeps
+     * them, reported and never blocking. Every field present gets its own line.
+     *
+     * @param array<string,mixed> $data
+     * @param array<string,mixed> $settings
+     */
+    private function applyBlockRule(
+        ConversionStage $stage,
+        ConversionRule $rule,
+        string $field,
+        string $blockId,
+        string $type,
+        array &$data,
+        array &$settings,
+        DocumentRef $ref,
+        string $hash,
+        DiagnosticsReport $report,
+        bool &$changed,
+    ): void {
+        $ctx = new BlockConversionContext($settings, $this->classStylesOf($settings), $this->shippedTemplate($type));
+        $outcome = $rule->apply($data[$field], $data, $ctx);
+        if ($outcome->kind === ConversionOutcome::MOVED) {
+            foreach ($outcome->settings as $path => $widths) {
+                foreach ($widths as $breakpoint => $value) {
+                    $settings = self::set($settings, ['style', ...explode('.', $path), $breakpoint], $value);
+                }
+            }
+            foreach ($outcome->removeFields as $name) {
+                if (array_key_exists($name, $data)) {
+                    $old = $data[$name];
+                    unset($data[$name]);
+                    $changed = true;
+                    $report->add($this->line($stage->name, $ref, $blockId, $name, $old, 'converted', null, $hash));
+                }
+            }
+            return;
+        }
+        $status = $outcome->kind === ConversionOutcome::RETAINED ? 'retained' : 'kept';
+        foreach ($stage->rulesFor($type) as $name => $covered) {
+            if ($covered->kind === ConversionRule::BLOCK && array_key_exists($name, $data)) {
+                $report->add(
+                    $this->line($stage->name, $ref, $blockId, $name, $data[$name], $status, $outcome->reason, $hash),
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $settings
+     * @return list<array<string,mixed>>
+     */
+    private function classStylesOf(array $settings): array
+    {
+        $ids = is_array($settings['classes'] ?? null) ? $settings['classes'] : [];
+        if ($ids === []) {
+            return [];
+        }
+        if ($this->classStyles === null) {
+            $this->classStyles = [];
+            foreach ($this->classes?->all() ?? [] as $class) {
+                $this->classStyles[(string) $class['id']] = (array) $class['style'];
+            }
+        }
+        $styles = [];
+        foreach ($ids as $id) {
+            if (is_string($id) && isset($this->classStyles[$id])) {
+                $styles[] = $this->classStyles[$id];
+            }
+        }
+        return $styles;
+    }
+
+    /** Unknown without a renderer bound: nothing is verified, so nothing moves. */
+    private function shippedTemplate(string $type): bool
+    {
+        return $this->shipped[$type] ??= $this->templates?->isShippedTemplate($type) ?? false;
+    }
+
+    /**
      * A decided outcome: `token` lands where the rule says (a settings path or a data field as a
      * typed token), `value` is written verbatim there, `discard` removes the field.
      *
@@ -287,6 +419,7 @@ final class Converter
     ): array {
         return [
             'stage' => $stage,
+            'workspace' => $this->workspace,
             'source_type' => $ref->sourceType,
             'source_id' => $ref->sourceId,
             'source_revision' => $ref->revision,

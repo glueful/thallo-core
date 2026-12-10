@@ -4,36 +4,47 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Style\Conversion;
 
+use Glueful\Extensions\Contracts\Tenancy\TenantContextRunner;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\Migration\BlockMigrationRepository;
 use Thallo\Core\Content\Blocks\Sources\BlockDocumentSource;
 use Thallo\Core\Content\Blocks\Sources\BlockDocumentSources;
 use Thallo\Core\Content\Blocks\Sources\DocumentRef;
-use Thallo\Core\Content\Blocks\Sources\EntryDraftsSource;
-use Thallo\Core\Content\Blocks\Sources\EntryVersionsSource;
-use Thallo\Core\Content\Blocks\Sources\RegionsSource;
 
 /**
- * The conversion run (visual builder spec §7.3): evaluate every block-bearing document — drafts,
- * every retained version, regions — against its pending stages (the dry run), then persist each
- * converted document atomically only while it is still what was read. A live run refuses while
- * any diagnostic is unresolved, and runs only while no block-type migration is in progress.
+ * The conversion run (visual builder spec §7.3): evaluate every block-bearing document each stage
+ * reads against its pending stages (the dry run), then persist each converted document atomically
+ * only while it is still what was read. A live run refuses while any diagnostic is unresolved,
+ * and runs only while no block-type migration is in progress.
+ *
+ * Per workspace (overlay control spec, Part 3): with workspaces on, each workspace's documents,
+ * style classes, block types and template verdicts are read and written in its own context, and a
+ * report line names its workspace; a single site runs once.
  */
 final class SettingsConversion
 {
+    /**
+     * @param (\Closure(): void)|null $enterWorkspace drops what a previous workspace left memoised
+     *        (the settings store, which names the active theme)
+     */
     public function __construct(
         private readonly BlockDocumentSources $sources,
         private readonly Converter $converter,
         private readonly BlockMigrationRepository $migrations,
         private readonly ConversionStages $stages,
         private readonly ?BlockTypeRepository $blockTypes = null,
+        private readonly ?TenantContextRunner $runner = null,
+        private readonly bool $tenancyEnabled = false,
+        private readonly ?\Closure $enterWorkspace = null,
     ) {
     }
 
     /**
      * @return array{
      *   report: DiagnosticsReport,
-     *   documents: list<array{source: BlockDocumentSource, ref: DocumentRef, converted: ConvertedDocument}>,
+     *   documents: list<array{
+     *     source: BlockDocumentSource, ref: DocumentRef, converted: ConvertedDocument, workspace: ?string
+     *   }>,
      *   unresolved: int, pending: int
      * }
      */
@@ -42,25 +53,34 @@ final class SettingsConversion
         $report = new DiagnosticsReport();
         $documents = [];
         $unresolved = 0;
-        $this->sources->only(EntryDraftsSource::ID, EntryVersionsSource::ID, RegionsSource::ID)->each(
-            function (
-                BlockDocumentSource $source,
-                DocumentRef $ref,
-            ) use (
-                $decisions,
-                $report,
-                &$documents,
-                &$unresolved,
-            ): void {
-                $pending = $this->stages->pending($ref->fields);
-                if ($pending === []) {
-                    return;
-                }
-                $converted = $this->converter->convert($ref, $pending, $decisions, $report);
-                $unresolved += $converted->unresolved;
-                $documents[] = ['source' => $source, 'ref' => $ref, 'converted' => $converted];
-            },
-        );
+        $this->eachWorkspace(function (?string $workspace) use ($decisions, $report, &$documents, &$unresolved): void {
+            $this->converter->forWorkspace($workspace);
+            $this->sources->only(...$this->stages->sources())->each(
+                function (
+                    BlockDocumentSource $source,
+                    DocumentRef $ref,
+                ) use (
+                    $decisions,
+                    $report,
+                    $workspace,
+                    &$documents,
+                    &$unresolved,
+                ): void {
+                    $pending = $this->stages->pending($ref->fields, $source->id());
+                    if ($pending === []) {
+                        return;
+                    }
+                    $converted = $this->converter->convert($ref, $pending, $decisions, $report);
+                    $unresolved += $converted->unresolved;
+                    $documents[] = [
+                        'source' => $source,
+                        'ref' => $ref,
+                        'converted' => $converted,
+                        'workspace' => $workspace,
+                    ];
+                },
+            );
+        });
         return [
             'report' => $report,
             'documents' => $documents,
@@ -78,10 +98,13 @@ final class SettingsConversion
 
     /**
      * Persist an evaluation with no unresolved diagnostics. Each document is written atomically
-     * (stamp and converted tree together) only while it is still at the revision it was read at.
+     * (stamp and converted tree together), in its own workspace, only while it is still at the
+     * revision it was read at. A document whose blocks did not change is never written.
      *
      * @param array{
-     *   documents: list<array{source: BlockDocumentSource, ref: DocumentRef, converted: ConvertedDocument}>,
+     *   documents: list<array{
+     *     source: BlockDocumentSource, ref: DocumentRef, converted: ConvertedDocument, workspace?: ?string
+     *   }>,
      *   unresolved: int
      * } $evaluation
      * @return array{converted: int, unchanged: int, changed: list<string>} `changed` = documents that moved on
@@ -94,26 +117,60 @@ final class SettingsConversion
         $converted = 0;
         $unchanged = 0;
         $changed = [];
-        foreach ($evaluation['documents'] as $document) {
-            if (!$document['converted']->changed) {
-                $unchanged++;
-                continue;
+        $this->eachWorkspace(function (
+            ?string $workspace,
+        ) use (
+            $evaluation,
+            $actor,
+            &$converted,
+            &$unchanged,
+            &$changed,
+        ): void {
+            $moved = [];
+            foreach ($evaluation['documents'] as $document) {
+                if (($document['workspace'] ?? null) !== $workspace) {
+                    continue;
+                }
+                if (!$document['converted']->changed) {
+                    $unchanged++;
+                    continue;
+                }
+                if ($document['source']->persist($document['ref'], $document['converted']->fields, $actor)) {
+                    $converted++;
+                } else {
+                    $moved[] = ($workspace === null ? '' : $workspace . '/') . $document['ref']->identity();
+                }
             }
-            if ($document['source']->persist($document['ref'], $document['converted']->fields, $actor)) {
-                $converted++;
-            } else {
-                $changed[] = $document['ref']->identity();
+            $changed = [...$changed, ...$moved];
+            if ($moved === []) {
+                $this->retireFields();
             }
-        }
-        if ($changed === []) {
-            $this->retireFields();
-        }
+        });
         return ['converted' => $converted, 'unchanged' => $unchanged, 'changed' => $changed];
     }
 
+    /** @param callable(?string): void $fn called once per workspace, in its context (once, with null, on a single site) */
+    private function eachWorkspace(callable $fn): void
+    {
+        if (!$this->tenancyEnabled || $this->runner === null) {
+            $fn(null);
+            return;
+        }
+        $this->runner->forEachTenant(function (string $workspace) use ($fn): void {
+            if ($this->enterWorkspace !== null) {
+                ($this->enterWorkspace)();
+            }
+            $fn($workspace);
+        });
+    }
+
     /**
-     * Once every document is converted, the legacy fields leave the block type rows too, so
-     * the editor stops offering them (the starter definitions no longer carry them either).
+     * Once a stage's documents are converted, its legacy fields leave the block type rows too, so
+     * the editor stops offering them (the starter definitions no longer carry them either). A
+     * stage that records the definitions it retires removes them only while the installed ones
+     * are exactly those (an author's customisation stays), and a stage judged by content only
+     * when a fresh scan of its sources finds no document still carrying them (a retained block,
+     * this run's or an earlier one's, keeps them).
      */
     private function retireFields(): void
     {
@@ -126,18 +183,63 @@ final class SettingsConversion
                 if ($row === null) {
                     continue;
                 }
+                $installed = array_values(array_filter(
+                    (array) $row['schema'],
+                    static fn (array $f): bool => in_array($f['name'] ?? null, $fields, true),
+                ));
+                if ($installed === []) {
+                    continue;
+                }
+                if (
+                    isset($stage->legacyDefinitions[$slug])
+                    && !self::sameDefinitions($installed, $stage->legacyDefinitions[$slug])
+                ) {
+                    continue;
+                }
+                if (!$stage->stamped() && $this->stillCarried($stage)) {
+                    continue;
+                }
                 $schema = array_values(array_filter(
                     (array) $row['schema'],
                     static fn (array $f): bool => !in_array($f['name'] ?? null, $fields, true),
                 ));
-                if (count($schema) === count((array) $row['schema'])) {
-                    continue;
-                }
                 // The additive-only guard exists so a removed field never silently strips
-                // stored data; every document was just converted, so this is the migration
+                // stored data; every live document was just converted, so this is the migration
                 // flow's guard-exempt path with the same justification.
                 $this->blockTypes->applyMigratedSchema((string) $row['uuid'], $schema);
             }
         }
+    }
+
+    /** Whether any document the stage reads, in the workspace in context, is still pending. */
+    private function stillCarried(ConversionStage $stage): bool
+    {
+        $found = false;
+        $this->sources->only(...$stage->sources)->each(
+            static function (BlockDocumentSource $source, DocumentRef $ref) use ($stage, &$found): void {
+                $found = $found || $stage->isPending($ref->fields);
+            },
+        );
+        return $found;
+    }
+
+    /**
+     * @param list<array<string,mixed>> $installed
+     * @param list<array<string,mixed>> $legacy
+     */
+    private static function sameDefinitions(array $installed, array $legacy): bool
+    {
+        $byName = static fn (array $defs): array => array_column($defs, null, 'name');
+        $a = $byName($installed);
+        $b = $byName($legacy);
+        if (count($a) !== count($b)) {
+            return false;
+        }
+        foreach ($b as $name => $def) {
+            if (!isset($a[$name]) || $a[$name] != $def) {
+                return false;
+            }
+        }
+        return true;
     }
 }

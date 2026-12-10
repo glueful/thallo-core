@@ -1045,9 +1045,8 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             ],
             // The settings converter (visual builder spec §7.3).
             \Thallo\Core\Content\Style\Conversion\Converter::class => [
-                'class' => \Thallo\Core\Content\Style\Conversion\Converter::class,
                 'shared' => true,
-                'autowire' => true,
+                'factory' => [self::class, 'makeSettingsConverter'],
             ],
             \Thallo\Core\Content\Style\Conversion\SettingsConversion::class => [
                 'shared' => true,
@@ -1589,6 +1588,25 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             $container->get(\Thallo\Core\Content\Blocks\Migration\BlockMigrationRepository::class),
             \Thallo\Core\Content\Style\Conversion\ConversionTables::shipped(),
             $container->get(\Thallo\Core\Content\Blocks\BlockTypeRepository::class),
+            $container->has(\Glueful\Extensions\Contracts\Tenancy\TenantContextRunner::class)
+                ? $container->get(\Glueful\Extensions\Contracts\Tenancy\TenantContextRunner::class)
+                : null,
+            $container->get(\Thallo\Tenancy\System\SystemFlags::class)->tenancyEnabled(),
+            // Each workspace reads its own settings (its active theme among them).
+            static fn () => $container->get(\Thallo\Core\Settings\SettingsStore::class)->clearCache(),
+        );
+    }
+
+    public static function makeSettingsConverter(
+        ContainerInterface $container,
+    ): \Thallo\Core\Content\Style\Conversion\Converter {
+        return new \Thallo\Core\Content\Style\Conversion\Converter(
+            $container->get(\Thallo\Core\Content\Blocks\BlockTypeRepository::class),
+            $container->get(\Thallo\Core\Content\Style\Classes\StyleClassRepository::class),
+            // Without a renderer nothing is verified, and every block keeps its fields.
+            $container->has(\Thallo\Contracts\Style\ShippedTemplateCheck::class)
+                ? $container->get(\Thallo\Contracts\Style\ShippedTemplateCheck::class)
+                : null,
         );
     }
 

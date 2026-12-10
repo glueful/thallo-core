@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Starter\Kinds;
 
+use Thallo\Core\Content\Blocks\StarterBlockTypeSync;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\StarterBlockTypes;
 use Thallo\Core\Content\Schema\SchemaParseException;
@@ -176,13 +177,18 @@ final class BlockTypeKind extends AbstractStarterKind
         $row = $this->blocks->findBySlug($rowKey)
             ?? throw new \RuntimeException("block type {$rowKey} not found");
         $payload = $definition->payload;
-        if (($payload['owns_schema'] ?? false) === true) {
+        $owns = ($payload['owns_schema'] ?? false) === true;
+        if ($owns) {
             // The definition owns the fields (StarterBlockTypeSync): dropped ones go, not only additions.
             $this->blocks->applyMigratedSchema((string) $row['uuid'], $payload['schema']);
         }
         $this->blocks->updateSchema(
             (string) $row['uuid'],
-            $payload['schema'],
+            // Otherwise additive, as StarterBlockTypeSync is: a field the definition dropped stays
+            // until the flow that retires it (a migration, a settings conversion) removes it.
+            $owns
+                ? $payload['schema']
+                : StarterBlockTypeSync::mergedSchema((array) $row['schema'], $payload['schema'])[0],
             (string) $payload['label'],
             isset($payload['icon']) ? (string) $payload['icon'] : null,
             isset($payload['description']) ? (string) $payload['description'] : null,

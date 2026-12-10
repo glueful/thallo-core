@@ -110,7 +110,7 @@ final class StarterBlockTypeSync
      * @param list<array<string,mixed>> $starter
      * @return array{0: list<array<string,mixed>>, 1: list<string>, 2: list<string>}
      */
-    private static function mergedSchema(array $row, array $starter): array
+    public static function mergedSchema(array $row, array $starter): array
     {
         $existing = array_column($row, 'name');
         $added = [];
