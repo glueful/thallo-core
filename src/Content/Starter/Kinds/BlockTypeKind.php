@@ -8,6 +8,7 @@ use Thallo\Core\Content\Blocks\StarterBlockTypeSync;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\StarterBlockTypes;
 use Thallo\Core\Content\Schema\SchemaParseException;
+use Thallo\Core\Content\Style\Conversion\ConversionTables;
 use Thallo\Core\Content\Starter\AbstractStarterKind;
 use Thallo\Core\Content\Starter\Fingerprint;
 use Thallo\Core\Content\Starter\SeedContext;
@@ -149,7 +150,7 @@ final class BlockTypeKind extends AbstractStarterKind
         if ($row === null) {
             return null;
         }
-        $normalized = $this->normalizeRow($row);
+        $normalized = $this->normalizeRow(self::withoutRetiredFields($row, $definitionKey));
         $located = ['key' => $definitionKey, 'fingerprint' => Fingerprint::of($normalized)];
         if ($normalized['starter_content'] === null) {
             // What a sync recorded for this row before 1.0.0-beta.68, when a definition's fingerprint
@@ -158,6 +159,32 @@ final class BlockTypeKind extends AbstractStarterKind
             $located['legacy_fingerprint'] = Fingerprint::of($normalized);
         }
         return $located;
+    }
+
+    /**
+     * The row without the fields a shipped settings conversion retires from it (overlay control
+     * spec, Part 3). The starter definition no longer declares them, yet they stay on the type
+     * until the conversion removes them — for good where a block kept them — so they are not the
+     * starter's to judge: a row that differs only by them is still its definition, and keeps
+     * taking the starter's later updates.
+     *
+     * @param array<string,mixed> $row
+     * @return array<string,mixed>
+     */
+    private static function withoutRetiredFields(array $row, string $slug): array
+    {
+        $retired = [];
+        foreach (ConversionTables::shipped()->all() as $stage) {
+            $retired = [...$retired, ...($stage->retiredFields[$slug] ?? [])];
+        }
+        if ($retired === [] || !is_array($row['schema'] ?? null)) {
+            return $row;
+        }
+        $row['schema'] = array_values(array_filter(
+            $row['schema'],
+            static fn (mixed $f): bool => !is_array($f) || !in_array($f['name'] ?? null, $retired, true),
+        ));
+        return $row;
     }
 
     public function apply(StarterDefinition $definition, SeedContext $seed): StarterApplyResult

@@ -77,6 +77,18 @@ final class VersionRepository
         }
     }
 
+    /**
+     * Points an existing publication at `$versionUuid` and nothing else: a migration's rewrite of
+     * published content is not a new publication, so its date and publisher stay what they were.
+     * False when there is no publication to move.
+     */
+    public function repoint(string $entryUuid, string $locale, string $versionUuid): bool
+    {
+        return $this->db->table('entry_publications')
+            ->where('entry_uuid', '=', $entryUuid)->where('locale', '=', $locale)
+            ->update(['version_uuid' => $versionUuid]) > 0;
+    }
+
     public function unpin(string $entryUuid, string $locale): void
     {
         $this->db->table('entry_publications')

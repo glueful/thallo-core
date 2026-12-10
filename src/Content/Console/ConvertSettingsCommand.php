@@ -110,6 +110,9 @@ final class ConvertSettingsCommand extends BaseCommand
             ));
             return self::FAILURE;
         }
+        foreach (SettingsConversion::keptDefinitionLines($result['kept_definitions']) as $line) {
+            $this->warning($line);
+        }
         $this->success('Settings conversion complete.');
         return self::SUCCESS;
     }

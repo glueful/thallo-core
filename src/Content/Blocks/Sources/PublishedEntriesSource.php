@@ -10,11 +10,10 @@ use Thallo\Core\Content\Repositories\VersionRepository;
 
 /**
  * The published version of every non-deleted entry whose type carries blocks, persisted by
- * append-and-repin: a rewrite becomes a NEW version pinned as the publication, the previous
- * version stays what it was (the restore projection replays migrations per era). This is the
- * source a block-type migration writes published content through; the settings converter,
- * which must leave no document behind, rewrites every retained version through
- * {@see EntryVersionsSource} instead.
+ * append-and-repoint: a rewrite becomes a NEW version the publication points at, the previous
+ * version stays what it was (the restore projection replays migrations per era). A rewrite is not
+ * a new publication: the entry keeps its publication date and publisher. Block-type migrations,
+ * style class jobs and the settings conversion write published content through it.
  */
 final class PublishedEntriesSource implements BlockDocumentSource
 {
@@ -86,7 +85,8 @@ final class PublishedEntriesSource implements BlockDocumentSource
                 (int) ($ref->meta['schema_version'] ?? 1),
                 $actor,
             );
-            $this->versions->pin($entry, $locale, $newUuid, $actor);
+            // The read's publication row is held by the version lock above; only its pointer moves.
+            $this->versions->repoint($entry, $locale, $newUuid);
             $this->references->rebuildForEntry($entry, $ref->schema, $fields, $locale);
             $written = true;
         });
