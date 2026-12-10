@@ -1,0 +1,1 @@
+import{h as e,vt as t}from"./vue.runtime.esm-bundler-B1EPD5PH.js";import{H as n}from"./index-BX1fhCwT.js";function r(r){let i=n({dir:t(`ltr`)});return e(()=>r?.value||i.dir?.value||`ltr`)}export{r as t};
