@@ -55,7 +55,11 @@ final class SettingsConversion
         $unresolved = 0;
         $this->eachWorkspace(function (?string $workspace) use ($decisions, $report, &$documents, &$unresolved): void {
             $this->converter->forWorkspace($workspace);
-            $this->sources->only(...$this->stages->sources())->each(
+            $stages = $this->liveStages();
+            if ($stages->all() === []) {
+                return;
+            }
+            $this->sources->only(...$stages->sources())->each(
                 function (
                     BlockDocumentSource $source,
                     DocumentRef $ref,
@@ -63,10 +67,11 @@ final class SettingsConversion
                     $decisions,
                     $report,
                     $workspace,
+                    $stages,
                     &$documents,
                     &$unresolved,
                 ): void {
-                    $pending = $this->stages->pending($ref->fields, $source->id());
+                    $pending = $stages->pending($ref->fields, $source->id());
                     if ($pending === []) {
                         return;
                     }
@@ -87,6 +92,49 @@ final class SettingsConversion
             'unresolved' => $unresolved,
             'pending' => count($documents),
         ];
+    }
+
+    /**
+     * The stages with work left in the workspace in context. A stamp-based stage always is (its
+     * stamps say which documents are done); a stage judged by content is only while some block
+     * type still defines the fields it retires — once they are retired, scanning every document
+     * on every provision would find only keys written since, which the template still draws.
+     */
+    private function liveStages(): ConversionStages
+    {
+        return new ConversionStages(...array_values(array_filter(
+            $this->stages->all(),
+            function (ConversionStage $stage): bool {
+                if ($stage->stamped() || $stage->retiredFields === [] || $this->blockTypes === null) {
+                    return true;
+                }
+                foreach ($stage->retiredFields as $slug => $fields) {
+                    $row = $this->blockTypes->findBySlug($slug);
+                    $names = $row === null ? [] : array_column((array) $row['schema'], 'name');
+                    if (array_intersect($fields, $names) !== []) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+        )));
+    }
+
+    /**
+     * Where provision writes an evaluation's report: a new dated file when the run converts
+     * something or needs a decision; one file, overwritten, when it only keeps blocks it kept
+     * before — so a site that keeps a block does not gain a report on every deploy.
+     *
+     * @param array{documents: list<array{converted: ConvertedDocument}>, unresolved: int} $evaluation
+     */
+    public static function reportPath(array $evaluation, string $basePath): string
+    {
+        $changes = $evaluation['unresolved'] > 0;
+        foreach ($evaluation['documents'] as $document) {
+            $changes = $changes || $document['converted']->changed;
+        }
+        return $basePath . '/storage/conversion/'
+            . ($changes ? 'report-' . gmdate('Ymd-His') . '.jsonl' : 'retained.jsonl');
     }
 
     /** A block-type migration in progress owns the block trees: the converter waits. */

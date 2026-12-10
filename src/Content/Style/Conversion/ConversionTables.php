@@ -44,6 +44,9 @@ final class ConversionTables
             [
                 EntryDraftsSource::ID,
                 PublishedEntriesSource::ID,
+                // Trashed entries too: a restore brings their blocks back as they were.
+                EntryDraftsSource::TRASHED_ID,
+                PublishedEntriesSource::TRASHED_ID,
                 RegionsSource::ID,
                 SavedSectionsSource::ID,
                 LayoutsSource::ID,
