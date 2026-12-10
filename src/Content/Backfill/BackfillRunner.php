@@ -169,7 +169,9 @@ final class BackfillRunner
                     return;
                 }
                 $newUuid = $this->versions->appendVersion($entry, $locale, $number, $migrated, $toVersion, $actor);
-                $this->versions->pin($entry, $locale, $newUuid, $actor);
+                // A field rename or delete is not a new publication: only the pointer moves, and the
+                // entry keeps its publication date and publisher.
+                $this->versions->repoint($entry, $locale, $newUuid);
                 $this->references->rebuildForEntry($entry, $schema, $migrated, $locale);
             });
 

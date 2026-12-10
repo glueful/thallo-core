@@ -465,7 +465,7 @@ final class ProvisionCommand extends BaseCommand
             $decisionsPath = $basePath . '/' . ConvertSettingsCommand::DEFAULT_DECISIONS;
             $evaluation = $conversion->evaluate(DecisionsFile::load(is_file($decisionsPath) ? $decisionsPath : null));
             if ($evaluation['pending'] > 0) {
-                $reportPath = $basePath . '/storage/conversion/report-' . gmdate('Ymd-His') . '.jsonl';
+                $reportPath = SettingsConversion::reportPath($evaluation, $basePath);
                 $evaluation['report']->write($reportPath);
                 if ($evaluation['unresolved'] > 0) {
                     $this->error(sprintf(

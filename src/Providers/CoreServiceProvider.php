@@ -1582,8 +1582,24 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
     public static function makeSettingsConversion(
         ContainerInterface $container,
     ): \Thallo\Core\Content\Style\Conversion\SettingsConversion {
+        $db = $container->get(Connection::class);
+        $types = $container->get(\Thallo\Core\Content\Blocks\Sources\BlockContentTypes::class);
         return new \Thallo\Core\Content\Style\Conversion\SettingsConversion(
-            $container->get(\Thallo\Core\Content\Blocks\Sources\BlockDocumentSources::class),
+            // The shared sources, and the trashed entries' drafts and publications, which only the
+            // conversion reads (every other walker leaves the trash alone).
+            new \Thallo\Core\Content\Blocks\Sources\BlockDocumentSources(
+                ...$container->get(\Thallo\Core\Content\Blocks\Sources\BlockDocumentSources::class)->all(),
+                ...[
+                    new \Thallo\Core\Content\Blocks\Sources\EntryDraftsSource($db, $types, true),
+                    new \Thallo\Core\Content\Blocks\Sources\PublishedEntriesSource(
+                        $db,
+                        $types,
+                        $container->get(\Thallo\Core\Content\Repositories\VersionRepository::class),
+                        $container->get(\Thallo\Core\Content\Repositories\ReferenceProjectionRepository::class),
+                        true,
+                    ),
+                ],
+            ),
             $container->get(\Thallo\Core\Content\Style\Conversion\Converter::class),
             $container->get(\Thallo\Core\Content\Blocks\Migration\BlockMigrationRepository::class),
             \Thallo\Core\Content\Style\Conversion\ConversionTables::shipped(),
