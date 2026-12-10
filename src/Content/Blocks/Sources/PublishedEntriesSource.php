@@ -41,6 +41,9 @@ final class PublishedEntriesSource implements BlockDocumentSource
                 ->select(['p.entry_uuid', 'p.locale', 'p.version_uuid'])
                 ->where('e.content_type_uuid', '=', $type['uuid'])
                 ->where('e.status', '!=', 'deleted')
+                // Publication order, never storage order: a job that stops part-way has done the
+                // same documents on every run and every database.
+                ->orderBy('p.id')
                 ->get();
             foreach ($rows as $row) {
                 $version = $this->versions->findVersionByUuid((string) $row['version_uuid']);
