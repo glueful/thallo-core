@@ -107,7 +107,10 @@ final class SettingsConversion
      *   }>,
      *   unresolved: int
      * } $evaluation
-     * @return array{converted: int, unchanged: int, changed: list<string>} `changed` = documents that moved on
+     * @return array{
+     *   converted: int, unchanged: int, changed: list<string>,
+     *   kept_definitions: list<array{workspace: ?string, block_type: string, fields: list<string>, reason: string}>
+     * } `changed` = documents that moved on; `kept_definitions` = retired fields left on a block type
      */
     public function apply(array $evaluation, ?string $actor = null): array
     {
@@ -117,6 +120,7 @@ final class SettingsConversion
         $converted = 0;
         $unchanged = 0;
         $changed = [];
+        $kept = [];
         $this->eachWorkspace(function (
             ?string $workspace,
         ) use (
@@ -125,6 +129,7 @@ final class SettingsConversion
             &$converted,
             &$unchanged,
             &$changed,
+            &$kept,
         ): void {
             $moved = [];
             foreach ($evaluation['documents'] as $document) {
@@ -143,10 +148,39 @@ final class SettingsConversion
             }
             $changed = [...$changed, ...$moved];
             if ($moved === []) {
-                $this->retireFields();
+                foreach ($this->retireFields() as $definition) {
+                    $kept[] = ['workspace' => $workspace] + $definition;
+                }
             }
         });
-        return ['converted' => $converted, 'unchanged' => $unchanged, 'changed' => $changed];
+        return [
+            'converted' => $converted, 'unchanged' => $unchanged, 'changed' => $changed, 'kept_definitions' => $kept,
+        ];
+    }
+
+    /**
+     * One line per kept definition, for the console (overlay control spec, Part 3: "the migration
+     * reports it").
+     *
+     * @param list<array{workspace: ?string, block_type: string, fields: list<string>, reason: string}> $kept
+     * @return list<string>
+     */
+    public static function keptDefinitionLines(array $kept): array
+    {
+        $lines = [];
+        foreach ($kept as $k) {
+            $lines[] = sprintf(
+                '%sThe %s block type keeps its %s field%s: %s.',
+                $k['workspace'] === null ? '' : "Workspace {$k['workspace']}: ",
+                $k['block_type'],
+                implode(' and ', $k['fields']),
+                count($k['fields']) === 1 ? '' : 's',
+                $k['reason'] === 'customised'
+                    ? 'their definitions were customised, so they are left for you to remove'
+                    : 'blocks still use them (the report lists each with its reason)',
+            );
+        }
+        return $lines;
     }
 
     /** @param callable(?string): void $fn called once per workspace, in its context (once, with null, on a single site) */
@@ -170,12 +204,16 @@ final class SettingsConversion
      * stage that records the definitions it retires removes them only while the installed ones
      * are exactly those (an author's customisation stays), and a stage judged by content only
      * when a fresh scan of its sources finds no document still carrying them (a retained block,
-     * this run's or an earlier one's, keeps them).
+     * this run's or an earlier one's, keeps them). Returns the definitions it kept, and why
+     * (`customised` or `in_use`), so the migration reports them.
+     *
+     * @return list<array{block_type: string, fields: list<string>, reason: string}>
      */
-    private function retireFields(): void
+    private function retireFields(): array
     {
+        $kept = [];
         if ($this->blockTypes === null) {
-            return;
+            return $kept;
         }
         foreach ($this->stages->all() as $stage) {
             foreach ($stage->retiredFields as $slug => $fields) {
@@ -194,9 +232,11 @@ final class SettingsConversion
                     isset($stage->legacyDefinitions[$slug])
                     && !self::sameDefinitions($installed, $stage->legacyDefinitions[$slug])
                 ) {
+                    $kept[] = ['block_type' => $slug, 'fields' => array_values($fields), 'reason' => 'customised'];
                     continue;
                 }
                 if (!$stage->stamped() && $this->stillCarried($stage)) {
+                    $kept[] = ['block_type' => $slug, 'fields' => array_values($fields), 'reason' => 'in_use'];
                     continue;
                 }
                 $schema = array_values(array_filter(
@@ -209,6 +249,7 @@ final class SettingsConversion
                 $this->blockTypes->applyMigratedSchema((string) $row['uuid'], $schema);
             }
         }
+        return $kept;
     }
 
     /** Whether any document the stage reads, in the workspace in context, is still pending. */

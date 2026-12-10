@@ -499,6 +499,9 @@ final class ProvisionCommand extends BaseCommand
                         $retained,
                     ));
                 }
+                foreach (SettingsConversion::keptDefinitionLines($result['kept_definitions']) as $line) {
+                    $this->warning('Settings conversion: ' . $line);
+                }
             }
         } catch (\Throwable $e) {
             $this->error('Provision stopped: settings conversion failed (' . $e->getMessage() . ').');
