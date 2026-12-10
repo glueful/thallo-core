@@ -163,6 +163,14 @@ final class StarterBlockTypes
                     // still draws a left-behind one for this release cycle.
                     // Width, height, alignment and the flex fields are gone: they are layout
                     // settings now (container-layout spec §4), responsive and resettable.
+                    // ---- Link ----
+                    // The whole Container as a link: a cover under its content, whose own links,
+                    // buttons and fields stay above it. Named by link_label, or by the first
+                    // heading or text block it holds.
+                    ['name' => 'url', 'type' => 'string', 'label' => 'Link', 'group' => 'Link'],
+                    ['name' => 'new_tab', 'type' => 'boolean', 'label' => 'Open the link in a new tab',
+                        'group' => 'Link'],
+                    ['name' => 'link_label', 'type' => 'string', 'label' => 'Link text', 'group' => 'Link'],
                     // Ungrouped → always-visible nested region.
                     ['name' => 'content', 'type' => 'blocks'],
                 ]],
@@ -734,6 +742,10 @@ final class StarterBlockTypes
                     ['name' => 'width', 'type' => 'number', 'min' => 1, 'max' => 4000],
                     ['name' => 'height', 'type' => 'number', 'min' => 1, 'max' => 4000],
                     ['name' => 'fill', 'type' => 'boolean'],
+                    // The picture as a link; its caption stays outside it. A Gallery links each
+                    // picture to its full size, so there an image's own link is not drawn.
+                    ['name' => 'url', 'type' => 'string', 'label' => 'Link'],
+                    ['name' => 'new_tab', 'type' => 'boolean', 'label' => 'Open the link in a new tab'],
                 ]],
             // Responsive image grid (modern-blocks spec §2): items is hard-enforced
             // (enforce_block_types) to only accept `image` child blocks — unlike the
