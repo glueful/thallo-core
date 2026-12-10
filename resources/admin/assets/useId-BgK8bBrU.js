@@ -1,0 +1,1 @@
+import{Z as e,t}from"./vue.runtime.esm-bundler-B1EPD5PH.js";import{H as n}from"./index-D7lSHvBx.js";var r=0;function i(i,a=`reka`){if(i)return i;let o,s=n({useId:void 0});return o=s.useId?s.useId():`useId`in t?e?.():`${++r}`,a?`${a}-${o}`:o}export{i as t};
