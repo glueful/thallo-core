@@ -17,6 +17,10 @@ use Thallo\Contracts\Settings\ThemeAppearanceChanged;
 use Thallo\Contracts\Style\StyleArtifactCompiler;
 use Thallo\Contracts\Style\StyleCompileFailed;
 use Thallo\Contracts\Settings\ThemeChanged;
+use Thallo\Contracts\Themes\ThemeActivationCheck;
+use Thallo\Contracts\Themes\ThemeChangeBusy;
+use Thallo\Contracts\Themes\ThemeChangeLock;
+use Thallo\Contracts\Themes\ThemeChangeLockUnavailable;
 use Thallo\Core\Settings\PaletteSettings;
 use Thallo\Render\Theme\ThemeColors;
 use Thallo\Render\Theme\ThemeDesign;
@@ -35,6 +39,9 @@ use Glueful\Routing\Attributes\ApiResponse;
 final class GeneralSettingsController
 {
     private const PER_PAGE_CAP = 1000;
+
+    /** The most templates a refused theme is refused with by name. */
+    private const NAMED_PROBLEMS = 5;
 
     public function __construct(
         private readonly GeneralSettings $settings,
@@ -58,6 +65,10 @@ final class GeneralSettingsController
         private readonly ?\Thallo\Core\Content\Palette\PaletteMutations $paletteMutations = null,
         /** The palette row, taken first so the palette keys and the default locale commit together. */
         private readonly ?\Thallo\Core\Content\Palette\PaletteFence $paletteFence = null,
+        /** Soft-bound, as is the check: taken around a save that chooses another theme. */
+        private readonly ?ThemeChangeLock $themeLock = null,
+        /** Whether a theme works with what was edited for it in the Theme editor. */
+        private readonly ?ThemeActivationCheck $themeActivation = null,
     ) {
     }
 
@@ -114,19 +125,60 @@ final class GeneralSettingsController
     #[ApiResponse(422, description: 'Invalid value (non-positive page size, max < default, …).')]
     public function update(UpdateGeneralSettingsData $input): Response
     {
-        $errors = $this->validate($input);
+        $theme = $this->themeToStore($input->theme);
+        if ($theme === null || $this->themeLock === null) {
+            $done = $this->store($input, $theme);
+        } else {
+            // Until it is stored, nobody deletes or replaces the theme or edits its templates.
+            $store = function () use ($input, $theme): Response|\Closure {
+                $this->settings->clearStoreCache(); // what was read before the wait may have changed
+                return $this->store($input, $theme);
+            };
+            try {
+                $done = $this->themeLock->exclusive($store);
+            } catch (ThemeChangeBusy $e) {
+                return Response::error($e->getMessage(), 409);
+            } catch (ThemeChangeLockUnavailable) {
+                // The host has no connection left for it: saved as it was before there was a lock.
+                // What that risks is a theme deleted in the same moment, and then RENDER_THEME is served.
+                $done = $store();
+            }
+        }
+        return $done instanceof Response ? $done : $done();
+    }
+
+    /**
+     * The choice to store; null when the save does not change it. The Appearance page sends the theme it
+     * shows with every save, so that one is no choice: the stored one, or a RENDER_THEME that does not
+     * work (one that works is stored). Neither keeps the other settings from being saved.
+     */
+    private function themeToStore(?string $sent): ?string
+    {
+        if ($sent === null) {
+            return null;
+        }
+        $stored = $this->settings->storedValue('theme') ?? '';
+        if ($sent === $stored) {
+            return null;
+        }
+        $isShown = $stored === '' && $sent === $this->settings->theme();
+        return $isShown && $this->themeValidator?->isValidTheme($sent) === false ? null : $sent;
+    }
+
+    /**
+     * @param ?string $theme the choice to store: '' = clear it, null = leave it
+     * @return Response|\Closure(): Response a refusal, with nothing stored; or what is left once all is
+     *         stored, which needs no lock: telling who listens, and the answer
+     */
+    private function store(UpdateGeneralSettingsData $input, ?string $theme): Response|\Closure
+    {
+        $errors = $this->validate($input, $theme);
         if ($errors !== []) {
             return Response::validation($errors);
         }
-
-        // Compile before activate (visual builder spec §2.4): the theme's compiled style artifact
-        // is published before the theme is stored, so a theme that cannot compile never goes live.
-        if ($input->theme !== null && $input->theme !== '' && $this->styleCompiler !== null) {
-            try {
-                $this->styleCompiler->compile($input->theme);
-            } catch (StyleCompileFailed $e) {
-                return Response::validation(['theme' => $e->getMessage()]);
-            }
+        $refusal = $theme === null ? null : $this->refusalOf($theme);
+        if ($refusal !== null) {
+            return Response::validation(['theme' => $refusal], $refusal);
         }
 
         $themeBefore = $this->settings->themeOverride();
@@ -210,7 +262,7 @@ final class GeneralSettingsController
         }
 
         $this->settings->save([
-            'theme' => $input->theme,
+            'theme' => $theme,
             // The one spelling the stylesheet writes (#ABC → #aabbcc); validated above.
             'theme_accent' => $input->theme_accent === null
                 ? null
@@ -238,9 +290,9 @@ final class GeneralSettingsController
 
         // ThemeChanged only when the STORED override actually changed (theme-
         // setting spec §5): the render pack purges its page cache on it.
-        if ($input->theme !== null && $this->settings->themeOverride() !== $themeBefore) {
-            $this->events?->dispatch(new ThemeChanged($this->settings->theme()));
-        }
+        $newTheme = $theme !== null && $this->settings->themeOverride() !== $themeBefore
+            ? $this->settings->theme()
+            : null;
 
         // ThemeAppearanceChanged only when a STORED appearance value actually
         // changed (theme-color-config spec §7): the render pack purges its page
@@ -253,8 +305,7 @@ final class GeneralSettingsController
             $this->settings->themeFontHeadingsFamily(),
             $this->settings->themeColorMode(),
         ];
-        if (
-            ($input->theme_accent !== null && $this->settings->themeAccent() !== $accentBefore)
+        $isNewLook = ($input->theme_accent !== null && $this->settings->themeAccent() !== $accentBefore)
             || ($input->theme_neutral !== null && $this->settings->themeNeutral() !== $neutralBefore)
             || $designAfter !== $designBefore
             // What every page shows of the site but the cache key does not carry: without this a new
@@ -262,38 +313,75 @@ final class GeneralSettingsController
             // are in the key already.)
             || $this->identity() !== $identityBefore
             // The palette (custom palette spec §5.3): its values and which brand slots are configured.
-            || $this->palette?->palette()->fingerprint() !== $paletteBefore
-        ) {
-            $this->events?->dispatch(new ThemeAppearanceChanged(
-                $this->settings->themeAccent(),
-                $this->settings->themeNeutral(),
-            ));
+            || $this->palette?->palette()->fingerprint() !== $paletteBefore;
+
+        return function () use ($input, $newTheme, $isNewLook, $searchBefore, $saved): Response {
+            if ($newTheme !== null) {
+                $this->events?->dispatch(new ThemeChanged($newTheme));
+            }
+            if ($isNewLook) {
+                $this->events?->dispatch(new ThemeAppearanceChanged(
+                    $this->settings->themeAccent(),
+                    $this->settings->themeNeutral(),
+                ));
+            }
+
+            // The search switch gates ROUTE REGISTRATION at boot (SearchServiceProvider only
+            // registers /v1/search while the capability is on), and the compiled route cache is
+            // keyed by route-file signatures — a capability flip changes no files, so the stale
+            // cache would keep serving the old route set forever. Clear it when the effective
+            // value actually changed; the next request boots with the new state.
+            if ($input->search_enabled !== null && $this->settings->searchEnabled() !== $searchBefore) {
+                (new RouteCache($this->context))->clear();
+                RouteManifest::reset();
+            }
+
+            $settings = $this->settings->all();
+            if ($saved?->brandColors !== null) {
+                // What this save committed (plan ruling 13): another request may have changed the list since.
+                $settings['theme_brand_colors'] = $saved->brandColors;
+            }
+            return Response::success(['settings' => $settings], 'General settings saved.');
+        };
+    }
+
+    /** Why the site cannot be served with this choice ('' = none), as the owner reads it; null when it can. */
+    private function refusalOf(string $theme): ?string
+    {
+        $check = $this->themeActivation;
+        $name = $check?->inEffect($theme) ?? $theme;
+        if ($check?->inEffect($this->settings->themeOverride() ?? '') === $name) {
+            return null; // the site is served with it already, whatever may be wrong
         }
 
-        // The search switch gates ROUTE REGISTRATION at boot (SearchServiceProvider only
-        // registers /v1/search while the capability is on), and the compiled route cache is
-        // keyed by route-file signatures — a capability flip changes no files, so the stale
-        // cache would keep serving the old route set forever. Clear it when the effective
-        // value actually changed; the next request boots with the new state.
-        if ($input->search_enabled !== null && $this->settings->searchEnabled() !== $searchBefore) {
-            (new RouteCache($this->context))->clear();
-            RouteManifest::reset();
+        // Compile before activate (visual builder spec §2.4): the theme's compiled style artifact
+        // is published before the theme is stored, so a theme that cannot compile never goes live.
+        if ($theme !== '' && $this->styleCompiler !== null) {
+            try {
+                $this->styleCompiler->compile($theme);
+            } catch (StyleCompileFailed $e) {
+                return $e->getMessage();
+            }
         }
 
-        $settings = $this->settings->all();
-        if ($saved?->brandColors !== null) {
-            // What this save committed (plan ruling 13): another request may have changed the list since.
-            $settings['theme_brand_colors'] = $saved->brandColors;
+        $problems = $check?->problems($theme) ?? [];
+        if ($problems === []) {
+            return null;
         }
-        return Response::success(['settings' => $settings], 'General settings saved.');
+        $more = count($problems) - self::NAMED_PROBLEMS;
+        return "The theme \"{$name}\" does not work with changes saved for it in the Theme editor: "
+            . implode('; ', array_slice($problems, 0, self::NAMED_PROBLEMS))
+            . ($more > 0 ? "; and {$more} more" : '')
+            . '. Correct or remove them there, then save again.';
     }
 
     /**
      * Cross-field validation against the effective (current + submitted) values.
      *
+     * @param ?string $theme the choice to store; null = it stays as it is
      * @return array<string,string>
      */
-    private function validate(UpdateGeneralSettingsData $input): array
+    private function validate(UpdateGeneralSettingsData $input, ?string $theme): array
     {
         $errors = [];
 
@@ -335,10 +423,10 @@ final class GeneralSettingsController
         // and null (unchanged) skip; validator unbound (render pack absent) skips
         // too — the value is inert without a renderer.
         if (
-            $input->theme !== null
-            && $input->theme !== ''
+            $theme !== null
+            && $theme !== ''
             && $this->themeValidator !== null
-            && !$this->themeValidator->isValidTheme($input->theme)
+            && !$this->themeValidator->isValidTheme($theme)
         ) {
             $errors['theme'] = 'unknown theme';
         }
