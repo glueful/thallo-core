@@ -306,7 +306,7 @@ final class FontLibraryController
         foreach ($face['files'] as $file) {
             if ($assets !== null && is_file($assets . '/' . $file['src'])) {
                 $files[] = [
-                    'url' => '/theme-assets/' . $file['src'],
+                    'url' => '/theme-assets' . $this->theme?->assetSegment() . '/' . $file['src'],
                     'weight' => $file['weight'],
                     'style' => $file['style'],
                 ];
