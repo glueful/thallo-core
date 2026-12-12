@@ -7,8 +7,10 @@ namespace Thallo\Core\Setup\Console;
 use Thallo\Core\Setup\Doctor\Check;
 use Thallo\Core\Setup\Doctor\Doctor;
 use Thallo\Core\Settings\GeneralSettings;
+use Thallo\Core\Settings\SettingsStore;
 use Thallo\Core\Setup\PgsqlDatabaseConfigFactory;
 use Glueful\Console\BaseCommand;
+use Glueful\Extensions\Contracts\Tenancy\TenantContextRunner;
 use Glueful\Installer\ConnectionTester;
 use Glueful\Installer\EnvWriter;
 use Glueful\Installer\InstallState;
@@ -40,7 +42,8 @@ final class DoctorCommand extends BaseCommand
     {
         $strict = (bool) $input->getOption('strict');
         $basePath = base_path($this->getContext());
-        $doctor = new Doctor($basePath, PHP_VERSION, get_loaded_extensions());
+        $environment = Doctor::applicationEnvironment();
+        $doctor = new Doctor($basePath, PHP_VERSION, get_loaded_extensions(), environment: $environment);
 
         // Reachability only when the DB is already configured in .env (best-effort).
         $reachability = null;
@@ -53,7 +56,14 @@ final class DoctorCommand extends BaseCommand
         // The Appearance page's theme wins over RENDER_THEME at runtime, so check that one when
         // the database can say what it is.
         if ($reachability?->status === Check::OK) {
-            $doctor = new Doctor($basePath, PHP_VERSION, get_loaded_extensions(), null, $this->storedTheme());
+            $doctor = new Doctor(
+                $basePath,
+                PHP_VERSION,
+                get_loaded_extensions(),
+                storedTheme: $this->storedTheme(),
+                environment: $environment,
+                workspaceThemes: $this->workspaceThemes(),
+            );
         }
 
         $checks = $doctor->preflight();
@@ -95,6 +105,38 @@ final class DoctorCommand extends BaseCommand
             return $this->getService(SystemFlags::class)->tenancyEnabled()
                 ? null
                 : ($this->getService(GeneralSettings::class)->themeOverride() ?? '');
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * With workspaces on, the raw stored theme of each active one, empty where there is none. Null
+     * with them off, or when they cannot be read.
+     *
+     * @return list<string>|null
+     */
+    private function workspaceThemes(): ?array
+    {
+        try {
+            if (!$this->getService(SystemFlags::class)->tenancyEnabled()) {
+                return null;
+            }
+            $store = $this->getService(SettingsStore::class);
+            $settings = $this->getService(GeneralSettings::class);
+            $themes = [];
+            try {
+                $this->getService(TenantContextRunner::class)->forEachTenant(
+                    static function () use ($store, $settings, &$themes): void {
+                        // The store keeps what it read for the workspace before.
+                        $store->clearCache();
+                        $themes[] = $settings->themeOverride() ?? '';
+                    },
+                );
+            } finally {
+                $store->clearCache();
+            }
+            return $themes === [] ? null : $themes;
         } catch (\Throwable) {
             return null;
         }

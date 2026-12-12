@@ -29,6 +29,7 @@ final class Doctor
 {
     private const MIN_PHP = '8.3.0';
     private const REQUIRED_EXTENSIONS = ['pdo_pgsql'];
+    private const THEME_NAME = '/\A[a-z0-9][a-z0-9_-]*\z/i';
 
     /**
      * @param list<string> $loadedExtensions
@@ -37,6 +38,13 @@ final class Doctor
      * @param ?string $storedTheme the theme chosen on the Appearance page (the raw settings row),
      *        which wins over RENDER_THEME at runtime; empty when none is chosen, null when that is
      *        not known (the database cannot be read, or each workspace chooses its own).
+     * @param (\Closure(string): ?string)|null $environment a variable as the running application has
+     *        it ({@see applicationEnvironment()}), null when it has none; without this, `.env` alone
+     *        is read.
+     * @param list<string>|null $workspaceThemes with workspaces on, the theme each has chosen, empty
+     *        for one that has chosen none; null when they are off or cannot be read.
+     * @param bool $updating whether provision asks: what only $environment makes a failure is then a
+     *        warning.
      */
     public function __construct(
         private readonly string $basePath,
@@ -44,7 +52,24 @@ final class Doctor
         private readonly array $loadedExtensions,
         private readonly ?\Closure $httpProbe = null,
         private readonly ?string $storedTheme = null,
+        private readonly ?\Closure $environment = null,
+        private readonly ?array $workspaceThemes = null,
+        private readonly bool $updating = false,
     ) {
+    }
+
+    /**
+     * Reads a variable where env() does, and in its order. The application has put `.env` there when
+     * it started, except for what the server had set already.
+     *
+     * @return \Closure(string): ?string
+     */
+    public static function applicationEnvironment(): \Closure
+    {
+        return static function (string $key): ?string {
+            $value = $_ENV[$key] ?? $_SERVER[$key] ?? getenv($key);
+            return is_string($value) ? $value : null;
+        };
     }
 
     /** @return list<Check> */
@@ -314,34 +339,93 @@ final class Doctor
      */
     private function themeChecks(): array
     {
-        $envTheme = $this->envValue('RENDER_THEME') ?? 'default';
-        $envTheme = $envTheme === '' ? 'default' : $envTheme;
+        $envTheme = $this->renderTheme();
         $fromEnv = "RENDER_THEME={$envTheme}";
+        if ($this->fromServer('RENDER_THEME')) {
+            $fromEnv .= " in the server's environment";
+        }
         $chosen = $this->storedTheme;
+        if ($chosen === null && $this->workspaceThemes !== null) {
+            return $this->workspaceThemeChecks($envTheme, $fromEnv, $this->workspaceThemes);
+        }
         if ($chosen === null || $chosen === '') {
             [$vocabulary, $check] = $this->themeCheck('theme-vocabulary', $envTheme, $fromEnv, $chosen !== null);
+            if ($this->updating && $check->status === Check::FAIL && !$this->envFileThemeFails($envTheme)) {
+                $check = Check::warn($check->name, $check->message);
+            }
             return [$vocabulary, [$check]];
         }
+        // ThemeLocator serves the default theme in place of one whose folder is not there.
+        $missing = preg_match(self::THEME_NAME, $envTheme) === 1 && $envTheme !== 'default'
+            && !is_dir($this->basePath . '/themes/' . $envTheme);
+        $fallsBackTo = $missing ? 'the default theme' : $fromEnv;
         // A broken choice does not break the site: the runtime logs it and serves RENDER_THEME.
         [$vocabulary, $check] = $this->themeCheck(
             'theme-vocabulary',
             $chosen,
             'chosen on the Appearance page',
             true,
-            "the theme chosen on the Appearance page; until it is fixed the site serves {$fromEnv}",
+            "the theme chosen on the Appearance page; until it is fixed the site serves {$fallsBackTo}",
         );
         if ($envTheme === $chosen) {
             return [$vocabulary, [$check]];
         }
         $inUse = $check->status === Check::FAIL;
+        $idle = " The site uses \"{$chosen}\", and falls back to {$fallsBackTo} if that breaks.";
+        if ($missing) {
+            return [$vocabulary, [$check, Check::warn(
+                'theme-fallback',
+                "There is no folder themes/{$envTheme} ({$fromEnv})"
+                    . ($inUse ? ', so the site is on the default theme.' : ".{$idle}"),
+            )]];
+        }
         $fallback = $this->themeCheck('theme-fallback', $envTheme, $fromEnv, $inUse)[1];
         if ($fallback->status === Check::OK) {
             return [$vocabulary, [$check]];
         }
-        return [$vocabulary, [$check, $inUse ? $fallback : Check::warn(
-            $fallback->name,
-            $fallback->message . " The site uses \"{$chosen}\", and falls back to {$fromEnv} if that breaks.",
-        )]];
+        return [$vocabulary, [
+            $check,
+            $inUse ? $fallback : Check::warn($fallback->name, $fallback->message . $idle),
+        ]];
+    }
+
+    /**
+     * RENDER_THEME with workspaces on. A workspace uses it when it has chosen no theme, chosen that
+     * one, or chosen one the site cannot serve.
+     *
+     * @param list<string> $chosen
+     * @return array{0: ?ThemeVocabulary, 1: list<Check>}
+     */
+    private function workspaceThemeChecks(string $envTheme, string $fromEnv, array $chosen): array
+    {
+        $using = 0;
+        foreach (array_count_values($chosen) as $name => $workspaces) {
+            $name = (string) $name;
+            $serves = $name !== '' && $name !== $envTheme
+                && $this->themeCheck('theme-vocabulary', $name, '', true)[1]->status !== Check::FAIL;
+            $using += $serves ? 0 : $workspaces;
+        }
+        $usedBy = "{$fromEnv}, used by {$using} workspace" . ($using === 1 ? '' : 's');
+        [$vocabulary, $check] = $this->themeCheck(
+            'theme-vocabulary',
+            $envTheme,
+            $fromEnv,
+            $using > 0,
+            $using > 0 ? $usedBy : null,
+        );
+        if ($using === 0 && $check->status !== Check::OK) {
+            $check = Check::warn($check->name, $check->message . ' No workspace uses it now.');
+        }
+        return [$vocabulary, [$check]];
+    }
+
+    /** Whether provision already stopped on the theme `.env` names, before it read the server's too. */
+    private function envFileThemeFails(string $envTheme): bool
+    {
+        $name = $this->envValue('RENDER_THEME') ?? '';
+        $name = $name === '' ? 'default' : $name;
+        return $name === $envTheme
+            || $this->themeCheck('theme-vocabulary', $name, '', false)[1]->status === Check::FAIL;
     }
 
     /**
@@ -354,7 +438,13 @@ final class Doctor
     private function themeCheck(string $row, string $name, string $from, bool $inUse, ?string $source = null): array
     {
         $source ??= $from;
-        if (preg_match('/\A[a-z0-9][a-z0-9_-]*\z/i', $name) !== 1) {
+        if ($name === '' && is_dir($this->basePath . '/themes')) {
+            // ThemeLocator takes the themes folder itself for the theme.
+            $why = 'RENDER_THEME is empty, so the site has no theme to serve. Name a theme in it, or remove it.';
+            return [null, $inUse ? Check::fail($row, $why) : Check::warn($row, $why)];
+        }
+        $name = $name === '' ? 'default' : $name;
+        if (preg_match(self::THEME_NAME, $name) !== 1) {
             return [null, Check::fail($row, "\"{$name}\" is not a valid theme name ({$source}).")];
         }
         $dir = $name === 'default'
@@ -433,10 +523,34 @@ final class Doctor
         }
     }
 
-    /** RENDER_CACHE_ENABLED in `.env`, read as the application's env() and the render config read it. */
+    /** Whether the application has a value of its own for this, other than the one in `.env`. */
+    private function fromServer(string $key): bool
+    {
+        $value = $this->environment === null ? null : ($this->environment)($key);
+        return $value !== null && $value !== $this->envValue($key);
+    }
+
+    /** A variable as the application has it, and from `.env` when it has none. */
+    private function appValue(string $key): ?string
+    {
+        return ($this->environment === null ? null : ($this->environment)($key)) ?? $this->envValue($key);
+    }
+
+    /** RENDER_THEME as env() and the render config read it: `null` or `empty` in it leave no name. */
+    private function renderTheme(): string
+    {
+        $value = $this->appValue('RENDER_THEME') ?? 'default';
+        return match (strtolower($value)) {
+            'false', '(false)', 'null', '(null)', 'empty', '(empty)' => '',
+            'true', '(true)' => '1',
+            default => $value,
+        };
+    }
+
+    /** RENDER_CACHE_ENABLED, read as the application's env() and the render config read it. */
     private function pageCacheOn(): bool
     {
-        $value = $this->envValue('RENDER_CACHE_ENABLED');
+        $value = $this->appValue('RENDER_CACHE_ENABLED');
 
         return $value === null || !in_array(
             strtolower($value),

@@ -158,7 +158,7 @@ final class ProvisionCommand extends BaseCommand
 
         // 1. Pre-prompt environment checks (read-only; no .env mutation). The doctor is not told
         //    which theme is chosen, so a theme the site may not use cannot stop an update.
-        foreach ((new Doctor($basePath, PHP_VERSION, get_loaded_extensions()))->preflight() as $check) {
+        foreach (self::doctor($basePath)->preflight() as $check) {
             if ($check->status === Check::FAIL) {
                 $this->error("Preflight failed ({$check->name}): {$check->message}");
                 return self::FAILURE;
@@ -559,7 +559,7 @@ final class ProvisionCommand extends BaseCommand
         // The checks that need the site (is the web server serving public/, do the PHP-served
         // paths reach PHP) run again now that .env holds the BASE_URL: on a fresh install the
         // preflight ran before it existed. Said here, under the link the operator opens next.
-        foreach (self::closingWarnings(new Doctor($basePath, PHP_VERSION, get_loaded_extensions())) as $warning) {
+        foreach (self::closingWarnings(self::doctor($basePath)) as $warning) {
             $this->warning($warning);
         }
         $this->line('');
@@ -568,6 +568,17 @@ final class ProvisionCommand extends BaseCommand
             return self::FAILURE;
         }
         return self::SUCCESS;
+    }
+
+    private static function doctor(string $basePath): Doctor
+    {
+        return new Doctor(
+            $basePath,
+            PHP_VERSION,
+            get_loaded_extensions(),
+            environment: Doctor::applicationEnvironment(),
+            updating: true,
+        );
     }
 
     /** @return list<string> the closing checks' warnings, once the install's .env is written */
