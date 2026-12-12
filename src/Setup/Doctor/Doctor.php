@@ -485,6 +485,14 @@ final class Doctor
                     . self::themeProblems($problems) . $seeAll,
             )];
         }
+        $unread = ThemeLoadCheck::unreadable($dir);
+        if ($unread !== []) {
+            return [$vocabulary, Check::warn(
+                $row,
+                "Theme \"{$name}\" ({$from}) is served without part of its CSS. " . self::themeProblems($unread)
+                    . ' Let the web server read it.' . $seeAll,
+            )];
+        }
         // Nothing breaks, so it is not said of the theme the site only falls back to.
         if ($vocabulary->ignored() !== [] && $row === 'theme-vocabulary') {
             return [$vocabulary, Check::warn(
