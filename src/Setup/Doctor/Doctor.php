@@ -16,6 +16,7 @@ use Thallo\Render\ThemeConfigError;
 use Thallo\Render\ThemeLocator;
 use Thallo\Render\Themes\Check\ThemeLoadCheck;
 use Thallo\Render\Themes\Check\ThemeProblem;
+use Thallo\Render\Themes\Store\ThemeResolver;
 
 /**
  * First-run environment checks. Two phases:
@@ -30,6 +31,8 @@ final class Doctor
     private const MIN_PHP = '8.3.0';
     private const REQUIRED_EXTENSIONS = ['pdo_pgsql'];
     private const THEME_NAME = '/\A[a-z0-9][a-z0-9_-]*\z/i';
+
+    private readonly ThemeResolver $themes;
 
     /**
      * @param list<string> $loadedExtensions
@@ -56,6 +59,10 @@ final class Doctor
         private readonly ?array $workspaceThemes = null,
         private readonly bool $updating = false,
     ) {
+        $this->themes = new ThemeResolver(
+            $basePath . '/themes',
+            dirname((string) (new \ReflectionClass(ThemeLocator::class))->getFileName(), 2) . '/themes',
+        );
     }
 
     /**
@@ -357,7 +364,7 @@ final class Doctor
         }
         // ThemeLocator serves the default theme in place of one whose folder is not there.
         $missing = preg_match(self::THEME_NAME, $envTheme) === 1 && $envTheme !== 'default'
-            && !is_dir($this->basePath . '/themes/' . $envTheme);
+            && $this->isMissing($envTheme);
         $fallsBackTo = $missing ? 'the default theme' : $fromEnv;
         // A broken choice does not break the site: the runtime logs it and serves RENDER_THEME.
         [$vocabulary, $check] = $this->themeCheck(
@@ -419,6 +426,16 @@ final class Doctor
         return [$vocabulary, [$check]];
     }
 
+    /** A theme whose record is broken is there, and said to be broken. */
+    private function isMissing(string $theme): bool
+    {
+        try {
+            return $this->themes->resolve($theme) === null;
+        } catch (ThemeConfigError) {
+            return false;
+        }
+    }
+
     /** Whether provision already stopped on the theme `.env` names, before it read the server's too. */
     private function envFileThemeFails(string $envTheme): bool
     {
@@ -447,15 +464,23 @@ final class Doctor
         if (preg_match(self::THEME_NAME, $name) !== 1) {
             return [null, Check::fail($row, "\"{$name}\" is not a valid theme name ({$source}).")];
         }
-        $dir = $name === 'default'
-            ? dirname((new \ReflectionClass(ThemeLocator::class))->getFileName(), 2) . '/themes/default'
-            : $this->basePath . '/themes/' . $name;
-        if (!is_file($dir . '/theme.json')) {
+        try {
+            $theme = $this->themes->resolve($name);
+        } catch (ThemeConfigError $e) {
+            return [null, Check::fail($row, "Theme \"{$name}\" cannot be served ({$source}). {$e->getMessage()}")];
+        }
+        $dir = $theme?->dir;
+        if ($dir === null || !is_file($dir . '/theme.json')) {
+            $where = $theme?->version === null
+                ? "themes/{$name}"
+                : substr($theme->dir, strlen($this->basePath) + 1);
             return [null, Check::fail(
                 $row,
-                "Theme \"{$name}\" has no theme.json at themes/{$name}/theme.json ({$source}).",
+                "Theme \"{$name}\" has no theme.json at {$where}/theme.json ({$source}).",
             )];
         }
+        // An installed version's folder is called by its id.
+        $called = $theme->version === null ? null : $name;
         $seeAll = " To see everything: php glueful render:theme:check {$name}";
         $json = json_decode((string) file_get_contents($dir . '/theme.json'), true);
         try {
@@ -469,9 +494,9 @@ final class Doctor
             )];
         }
         $load = new ThemeLoadCheck();
-        $problems = $load->problems($dir);
+        $problems = $load->problems($dir, name: $called);
         // With the page cache off the site can serve a theme whose stylesheets alone are wrong.
-        $refused = $this->pageCacheOn() ? $problems : $load->problems($dir, styles: false);
+        $refused = $this->pageCacheOn() ? $problems : $load->problems($dir, false, $called);
         if ($refused !== []) {
             $why = self::themeProblems($refused) . $seeAll;
             return $inUse
