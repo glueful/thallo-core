@@ -63,6 +63,7 @@ use Thallo\Core\Content\Authorization\TenantRolePolicyMutator;
 use Thallo\Core\Content\Authorization\TenantRoleRepository;
 use Thallo\Core\Content\Authorization\TenantRoleLifecycle;
 use Thallo\Core\Content\Authorization\ThalloMembershipRoleAuthority;
+use Thallo\Core\Content\Authorization\WorkspaceThemeAuthority;
 use Thallo\Core\Http\Middleware\AdminTenantBindingMiddleware;
 use Glueful\Encryption\EncryptionService;
 use Glueful\Extensions\Audit\Contracts\AuditRecorderInterface;
@@ -284,6 +285,7 @@ use Thallo\Contracts\Delivery\EntryListReader;
 use Thallo\Contracts\Delivery\FacetCountsReader;
 use Thallo\Contracts\Delivery\PreviewSessionVerifier;
 use Thallo\Contracts\Delivery\PreviewThemeValidator;
+use Thallo\Contracts\Themes\ThemeChangeAuthority;
 use Thallo\Contracts\Delivery\PublishedEntryBlocksReader;
 use Thallo\Contracts\Delivery\ReferenceTargetResolver;
 use Thallo\Contracts\Search\IndexableContentReader;
@@ -2555,6 +2557,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             ],
             PermissionAuthority::class => [
                 'class' => PermissionAuthority::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            ThemeChangeAuthority::class => [
+                'class' => WorkspaceThemeAuthority::class,
                 'shared' => true,
                 'autowire' => true,
             ],

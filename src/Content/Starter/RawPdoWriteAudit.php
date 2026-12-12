@@ -43,6 +43,9 @@ final class RawPdoWriteAudit implements StaticWriteAudit
         'packages/thallo-analytics/src/Query/AnalyticsQuery.php',
         'core/src/Content/Repositories/VersionRepository.php',
         'packages/thallo-render/src/Templates/TemplateRepository.php',
+        // Who uses a theme: reads of settings, render_templates and tenants across every workspace, each
+        // row taken with its tenant_uuid. Nothing is written.
+        'packages/thallo-render/src/Themes/ThemeUsage.php',
         'packages/thallo-collections/src/Data/RowRepository.php',
         'packages/thallo-tenancy/src/Retrofit/SchemaIntrospector.php',
         'packages/thallo-tenancy/src/Retrofit/UniquenessPreflight.php',
