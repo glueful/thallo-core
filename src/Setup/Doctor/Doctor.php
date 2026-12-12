@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Setup\Doctor;
 
+use Dotenv\Dotenv;
+use Dotenv\Exception\InvalidFileException;
 use Glueful\Installer\ConnectionTester;
 use Glueful\Installer\DatabaseConfig;
 use Glueful\Installer\EnvWriter;
@@ -312,8 +314,7 @@ final class Doctor
      */
     private function themeChecks(): array
     {
-        $env = $this->basePath . '/.env';
-        $envTheme = is_file($env) ? (string) ((new EnvWriter($env))->get('RENDER_THEME') ?? 'default') : 'default';
+        $envTheme = $this->envValue('RENDER_THEME') ?? 'default';
         $envTheme = $envTheme === '' ? 'default' : $envTheme;
         $fromEnv = "RENDER_THEME={$envTheme}";
         $chosen = $this->storedTheme;
@@ -417,11 +418,25 @@ final class Doctor
             . ($more > 0 ? " (and {$more} more)" : '');
     }
 
+    /** A value in `.env` as the application loads it, so without the comment after it; null when absent. */
+    private function envValue(string $key): ?string
+    {
+        $env = $this->basePath . '/.env';
+        if (!is_file($env)) {
+            return null;
+        }
+        try {
+            return Dotenv::parse((string) file_get_contents($env))[$key] ?? null;
+        } catch (InvalidFileException) {
+            // The application cannot load this file either; read the one line.
+            return (new EnvWriter($env))->get($key);
+        }
+    }
+
     /** RENDER_CACHE_ENABLED in `.env`, read as the application's env() and the render config read it. */
     private function pageCacheOn(): bool
     {
-        $env = $this->basePath . '/.env';
-        $value = is_file($env) ? (new EnvWriter($env))->get('RENDER_CACHE_ENABLED') : null;
+        $value = $this->envValue('RENDER_CACHE_ENABLED');
 
         return $value === null || !in_array(
             strtolower($value),
