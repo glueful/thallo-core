@@ -10,8 +10,9 @@ use Glueful\Installer\EnvWriter;
 use Thallo\Render\Style\CompiledStyleArtifacts;
 use Thallo\Render\Style\StyleCompiler;
 use Thallo\Render\Style\ThemeVocabulary;
-use Thallo\Render\ThemeConfigError;
 use Thallo\Render\ThemeLocator;
+use Thallo\Render\Themes\Check\ThemeLoadCheck;
+use Thallo\Render\Themes\Check\ThemeProblem;
 
 /**
  * First-run environment checks. Two phases:
@@ -300,8 +301,8 @@ final class Doctor
     }
 
     /**
-     * The active theme must map the platform vocabulary and list its stylesheets (visual
-     * builder spec §2.2): a theme that fails this cannot load, so say so before activation.
+     * The active theme must load: map the platform vocabulary, list its stylesheets (visual
+     * builder spec §2.2) and hold nothing the site refuses in either. Asked as the site asks it.
      * The Appearance page's choice wins, as it does at runtime (ActiveThemeSource); otherwise
      * `RENDER_THEME` names an app theme under themes/, and absent means the shipped default.
      */
@@ -329,23 +330,28 @@ final class Doctor
                 "Theme \"{$name}\" has no theme.json at themes/{$name}/theme.json ({$source}).",
             )];
         }
-        $json = json_decode((string) file_get_contents($dir . '/theme.json'), true);
-        if (!is_array($json)) {
-            return [null, Check::fail(
-                'theme-vocabulary',
-                "Theme \"{$name}\": theme.json is not valid JSON ({$source}).",
-            )];
-        }
-        try {
-            $vocabulary = ThemeVocabulary::fromThemeJson($json, $dir);
-        } catch (ThemeConfigError $e) {
-            return [null, Check::fail(
-                'theme-vocabulary',
-                $e->getMessage() . " — every theme maps the platform vocabulary and lists its stylesheets "
-                . "({$source}; see packages/thallo-render/docs/THEMING.md).",
-            )];
-        }
         $from = $stored !== '' ? 'chosen on the Appearance page' : "RENDER_THEME={$name}";
+        $load = new ThemeLoadCheck();
+        $problems = $load->problems($dir);
+        // With the page cache off the site can serve a theme whose stylesheets alone are wrong.
+        $refused = $this->pageCacheOn() ? $problems : $load->problems($dir, styles: false);
+        if ($refused !== []) {
+            return [null, Check::fail(
+                'theme-vocabulary',
+                "Theme \"{$name}\" cannot be served ({$source}). " . self::themeProblems($name, $refused),
+            )];
+        }
+        $vocabulary = ThemeVocabulary::fromThemeJson(
+            (array) json_decode((string) file_get_contents($dir . '/theme.json'), true),
+            $dir,
+        );
+        if ($problems !== []) {
+            return [$vocabulary, Check::warn(
+                'theme-vocabulary',
+                "Theme \"{$name}\" ({$from}) is served only while RENDER_CACHE_ENABLED is off. "
+                    . self::themeProblems($name, $problems),
+            )];
+        }
         if ($vocabulary->ignored() !== []) {
             return [$vocabulary, Check::warn(
                 'theme-vocabulary',
@@ -355,8 +361,31 @@ final class Doctor
         }
         return [$vocabulary, Check::ok(
             'theme-vocabulary',
-            "Theme \"{$name}\" ({$from}) maps the platform vocabulary.",
+            "Theme \"{$name}\" ({$from}) maps the platform vocabulary and its stylesheets build.",
         )];
+    }
+
+    /** @param non-empty-list<ThemeProblem> $problems */
+    private static function themeProblems(string $name, array $problems): string
+    {
+        $first = $problems[0];
+        $more = count($problems) - 1;
+        return "{$first->file}:{$first->line} {$first->message}"
+            . ($more > 0 ? " (and {$more} more)" : '')
+            . " To see everything: php glueful render:theme:check {$name}";
+    }
+
+    /** RENDER_CACHE_ENABLED in `.env`, read as the application's env() and the render config read it. */
+    private function pageCacheOn(): bool
+    {
+        $env = $this->basePath . '/.env';
+        $value = is_file($env) ? (new EnvWriter($env))->get('RENDER_CACHE_ENABLED') : null;
+
+        return $value === null || !in_array(
+            strtolower($value),
+            ['false', '(false)', 'null', '(null)', 'empty', '(empty)', '0', ''],
+            true,
+        );
     }
 
     /**
