@@ -16,6 +16,7 @@ use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
+use Thallo\Tenancy\System\SystemFlags;
 
 use function base_path;
 
@@ -84,11 +85,16 @@ final class DoctorCommand extends BaseCommand
         return self::SUCCESS;
     }
 
-    /** The raw stored theme row; null before migrations run or when settings cannot be read. */
+    /**
+     * The raw stored theme row, empty when there is none. Null when no one theme can be named:
+     * before migrations run, when settings cannot be read, or when each workspace has its own.
+     */
     private function storedTheme(): ?string
     {
         try {
-            return $this->getService(GeneralSettings::class)->themeOverride();
+            return $this->getService(SystemFlags::class)->tenancyEnabled()
+                ? null
+                : ($this->getService(GeneralSettings::class)->themeOverride() ?? '');
         } catch (\Throwable) {
             return null;
         }

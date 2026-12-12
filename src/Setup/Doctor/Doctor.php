@@ -10,6 +10,7 @@ use Glueful\Installer\EnvWriter;
 use Thallo\Render\Style\CompiledStyleArtifacts;
 use Thallo\Render\Style\StyleCompiler;
 use Thallo\Render\Style\ThemeVocabulary;
+use Thallo\Render\ThemeConfigError;
 use Thallo\Render\ThemeLocator;
 use Thallo\Render\Themes\Check\ThemeLoadCheck;
 use Thallo\Render\Themes\Check\ThemeProblem;
@@ -32,8 +33,8 @@ final class Doctor
      * @param (\Closure(string): ?int)|null $httpProbe GET a URL, return the final HTTP status or
      *        null when unreachable; defaults to a short-timeout stream request. Injected for tests.
      * @param ?string $storedTheme the theme chosen on the Appearance page (the raw settings row),
-     *        which wins over RENDER_THEME at runtime; null or empty when none is stored or the
-     *        database cannot be read.
+     *        which wins over RENDER_THEME at runtime; empty when none is chosen, null when that is
+     *        not known (the database cannot be read, or each workspace chooses its own).
      */
     public function __construct(
         private readonly string $basePath,
@@ -79,8 +80,8 @@ final class Doctor
         if ($assetRouting !== null) {
             $checks[] = $assetRouting;
         }
-        [$vocabulary, $vocabularyCheck] = $this->themeVocabularyCheck();
-        $checks[] = $vocabularyCheck;
+        [$vocabulary, $themeChecks] = $this->themeChecks();
+        array_push($checks, ...$themeChecks);
         if ($vocabulary !== null) {
             $checks[] = $this->styleArtifactCheck($vocabulary);
         }
@@ -301,78 +302,119 @@ final class Doctor
     }
 
     /**
-     * The active theme must load: map the platform vocabulary, list its stylesheets (visual
-     * builder spec §2.2) and hold nothing the site refuses in either. Asked as the site asks it.
-     * The Appearance page's choice wins, as it does at runtime (ActiveThemeSource); otherwise
-     * `RENDER_THEME` names an app theme under themes/, and absent means the shipped default.
+     * The theme the site uses must be one it can serve. The Appearance page's choice wins, as it
+     * does at runtime (ActiveThemeSource); otherwise `RENDER_THEME` names an app theme under
+     * themes/, and absent means the shipped default. With a theme chosen, RENDER_THEME is what the
+     * site falls back to, so a problem in it gets a row of its own.
+     *
+     * @return array{0: ?ThemeVocabulary, 1: list<Check>} the vocabulary of the theme in use when it
+     *         loads, and the verdicts
      */
-    /** @return array{0: ?ThemeVocabulary, 1: Check} the vocabulary when it loads, and the verdict */
-    private function themeVocabularyCheck(): array
+    private function themeChecks(): array
     {
         $env = $this->basePath . '/.env';
         $envTheme = is_file($env) ? (string) ((new EnvWriter($env))->get('RENDER_THEME') ?? 'default') : 'default';
         $envTheme = $envTheme === '' ? 'default' : $envTheme;
-        $stored = $this->storedTheme ?? '';
-        $name = $stored !== '' ? $stored : $envTheme;
-        // A broken stored choice does not break the site: the runtime logs it and serves RENDER_THEME.
-        $source = $stored !== ''
-            ? "the theme chosen on the Appearance page; until it is fixed the site serves RENDER_THEME={$envTheme}"
-            : "RENDER_THEME={$name}";
+        $fromEnv = "RENDER_THEME={$envTheme}";
+        $chosen = $this->storedTheme;
+        if ($chosen === null || $chosen === '') {
+            [$vocabulary, $check] = $this->themeCheck('theme-vocabulary', $envTheme, $fromEnv, $chosen !== null);
+            return [$vocabulary, [$check]];
+        }
+        // A broken choice does not break the site: the runtime logs it and serves RENDER_THEME.
+        [$vocabulary, $check] = $this->themeCheck(
+            'theme-vocabulary',
+            $chosen,
+            'chosen on the Appearance page',
+            true,
+            "the theme chosen on the Appearance page; until it is fixed the site serves {$fromEnv}",
+        );
+        if ($envTheme === $chosen) {
+            return [$vocabulary, [$check]];
+        }
+        $inUse = $check->status === Check::FAIL;
+        $fallback = $this->themeCheck('theme-fallback', $envTheme, $fromEnv, $inUse)[1];
+        if ($fallback->status === Check::OK) {
+            return [$vocabulary, [$check]];
+        }
+        return [$vocabulary, [$check, $inUse ? $fallback : Check::warn(
+            $fallback->name,
+            $fallback->message . " The site uses \"{$chosen}\", and falls back to {$fromEnv} if that breaks.",
+        )]];
+    }
+
+    /**
+     * @param bool $inUse false when the site may not be using this theme: what only keeps it from
+     *        being served is then a warning, so provision never stops on it. A theme without a
+     *        usable vocabulary fails either way.
+     * @param ?string $source where the name comes from, for a failure; null = $from
+     * @return array{0: ?ThemeVocabulary, 1: Check} the vocabulary when the theme is usable
+     */
+    private function themeCheck(string $row, string $name, string $from, bool $inUse, ?string $source = null): array
+    {
+        $source ??= $from;
         if (preg_match('/\A[a-z0-9][a-z0-9_-]*\z/i', $name) !== 1) {
-            return [null, Check::fail('theme-vocabulary', "\"{$name}\" is not a valid theme name ({$source}).")];
+            return [null, Check::fail($row, "\"{$name}\" is not a valid theme name ({$source}).")];
         }
         $dir = $name === 'default'
             ? dirname((new \ReflectionClass(ThemeLocator::class))->getFileName(), 2) . '/themes/default'
             : $this->basePath . '/themes/' . $name;
         if (!is_file($dir . '/theme.json')) {
             return [null, Check::fail(
-                'theme-vocabulary',
+                $row,
                 "Theme \"{$name}\" has no theme.json at themes/{$name}/theme.json ({$source}).",
             )];
         }
-        $from = $stored !== '' ? 'chosen on the Appearance page' : "RENDER_THEME={$name}";
+        $seeAll = " To see everything: php glueful render:theme:check {$name}";
+        $json = json_decode((string) file_get_contents($dir . '/theme.json'), true);
+        try {
+            $vocabulary = is_array($json)
+                ? ThemeVocabulary::fromThemeJson($json, $dir)
+                : throw new ThemeConfigError('theme.json is not valid JSON.');
+        } catch (\Throwable $e) {
+            return [null, Check::fail(
+                $row,
+                "Theme \"{$name}\" cannot be served ({$source}). " . $e->getMessage() . $seeAll,
+            )];
+        }
         $load = new ThemeLoadCheck();
         $problems = $load->problems($dir);
         // With the page cache off the site can serve a theme whose stylesheets alone are wrong.
         $refused = $this->pageCacheOn() ? $problems : $load->problems($dir, styles: false);
         if ($refused !== []) {
-            return [null, Check::fail(
-                'theme-vocabulary',
-                "Theme \"{$name}\" cannot be served ({$source}). " . self::themeProblems($name, $refused),
-            )];
+            $why = self::themeProblems($refused) . $seeAll;
+            return $inUse
+                ? [null, Check::fail($row, "Theme \"{$name}\" cannot be served ({$source}). {$why}")]
+                : [$vocabulary, Check::warn($row, "Theme \"{$name}\" ({$from}) cannot be served. {$why}")];
         }
-        $vocabulary = ThemeVocabulary::fromThemeJson(
-            (array) json_decode((string) file_get_contents($dir . '/theme.json'), true),
-            $dir,
-        );
         if ($problems !== []) {
             return [$vocabulary, Check::warn(
-                'theme-vocabulary',
+                $row,
                 "Theme \"{$name}\" ({$from}) is served only while RENDER_CACHE_ENABLED is off. "
-                    . self::themeProblems($name, $problems),
+                    . self::themeProblems($problems) . $seeAll,
             )];
         }
-        if ($vocabulary->ignored() !== []) {
+        // Nothing breaks, so it is not said of the theme the site only falls back to.
+        if ($vocabulary->ignored() !== [] && $row === 'theme-vocabulary') {
             return [$vocabulary, Check::warn(
-                'theme-vocabulary',
+                $row,
                 "Theme \"{$name}\" ({$from}) maps " . implode(', ', $vocabulary->ignored())
                 . ' — ignored: brand colours are set in Appearance (custom palette).',
             )];
         }
         return [$vocabulary, Check::ok(
-            'theme-vocabulary',
+            $row,
             "Theme \"{$name}\" ({$from}) maps the platform vocabulary and its stylesheets build.",
         )];
     }
 
     /** @param non-empty-list<ThemeProblem> $problems */
-    private static function themeProblems(string $name, array $problems): string
+    private static function themeProblems(array $problems): string
     {
         $first = $problems[0];
         $more = count($problems) - 1;
         return "{$first->file}:{$first->line} {$first->message}"
-            . ($more > 0 ? " (and {$more} more)" : '')
-            . " To see everything: php glueful render:theme:check {$name}";
+            . ($more > 0 ? " (and {$more} more)" : '');
     }
 
     /** RENDER_CACHE_ENABLED in `.env`, read as the application's env() and the render config read it. */

@@ -156,7 +156,8 @@ final class ProvisionCommand extends BaseCommand
         $basePath = base_path($this->getContext());
         $factory = new PgsqlDatabaseConfigFactory();
 
-        // 1. Pre-prompt environment checks (read-only; no .env mutation).
+        // 1. Pre-prompt environment checks (read-only; no .env mutation). The doctor is not told
+        //    which theme is chosen, so a theme the site may not use cannot stop an update.
         foreach ((new Doctor($basePath, PHP_VERSION, get_loaded_extensions()))->preflight() as $check) {
             if ($check->status === Check::FAIL) {
                 $this->error("Preflight failed ({$check->name}): {$check->message}");
