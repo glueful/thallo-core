@@ -286,6 +286,8 @@ use Thallo\Contracts\Delivery\FacetCountsReader;
 use Thallo\Contracts\Delivery\PreviewSessionVerifier;
 use Thallo\Contracts\Delivery\PreviewThemeValidator;
 use Thallo\Contracts\Themes\ThemeChangeAuthority;
+use Thallo\Contracts\Themes\ThemeFilesChanged;
+use Thallo\Core\Themes\ThemeAuditListener;
 use Thallo\Contracts\Delivery\PublishedEntryBlocksReader;
 use Thallo\Contracts\Delivery\ReferenceTargetResolver;
 use Thallo\Contracts\Search\IndexableContentReader;
@@ -1365,6 +1367,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             ],
             CollectionAuditListener::class => [
                 'class' => CollectionAuditListener::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            ThemeAuditListener::class => [
+                'class' => ThemeAuditListener::class,
                 'shared' => true,
                 'autowire' => true,
             ],
@@ -4062,6 +4069,8 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
         $listeners[DomainReverificationFailed::class][] = DomainReverificationAuditListener::class;
         $listeners[DomainRevoked::class][] = DomainReverificationAuditListener::class;
         $listeners[DomainReverified::class][] = DomainReverificationAuditListener::class;
+
+        $listeners[ThemeFilesChanged::class][] = ThemeAuditListener::class;
 
         // Scheduled-task outcomes (framework 1.107) → each task's latest outcome, for Health.
         $listeners[ScheduledJobSucceeded::class][] = SchedulerOutcomeRecorder::class;
