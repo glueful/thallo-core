@@ -47,7 +47,7 @@ final class ThemeAuditEvent extends BaseEvent implements AuditableEvent
         return array_filter([
             'copy_of' => $this->change->source,
             // Of a single site there is no uuid to name.
-            'live_at_once' => $this->change->liveOn !== [],
+            'live_at_once' => $this->change->action === 'deleted' ? null : $this->change->liveOn !== [],
             'live_on' => array_values(array_filter($this->change->liveOn)),
             'from' => $this->change->userUuid === null ? 'cli' : null,
         ], static fn (mixed $value): bool => $value !== null && $value !== []);

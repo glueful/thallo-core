@@ -93,6 +93,8 @@ final class RawPdoWriteAudit implements StaticWriteAudit
     ];
 
     private const SYSTEM_WRITERS = [
+        // Switches off the edits of a deleted theme, whose files every workspace shared.
+        'packages/thallo-render/src/Themes/OverrideSwitch.php',
         'core/src/Content/Repositories/ScheduleRepository.php',
         'core/src/Content/Retention/VersionPruner.php',
     ];
@@ -108,6 +110,7 @@ final class RawPdoWriteAudit implements StaticWriteAudit
     ];
 
     private const RUNWRITABLE_SITES = [
+        'packages/thallo-render/src/Themes/OverrideSwitch.php' => 1,
         'packages/thallo-seo/src/Meta/SeoMetaRepository.php' => 1,
         'packages/thallo-navigation/src/MenuRepository.php' => 3,
         'packages/thallo-analytics/src/Facts/AnalyticsRecorder.php' => 2,
