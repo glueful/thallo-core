@@ -122,6 +122,7 @@ final class GeneralSettingsController
         tags: ['Thallo Settings'],
     )]
     #[ApiResponse(200, schema: GeneralSettingsResultData::class, description: 'Settings saved.')]
+    #[ApiResponse(409, description: 'A theme is being changed just now. Nothing was saved; try again.')]
     #[ApiResponse(422, description: 'Invalid value (non-positive page size, max < default, …).')]
     public function update(UpdateGeneralSettingsData $input): Response
     {
