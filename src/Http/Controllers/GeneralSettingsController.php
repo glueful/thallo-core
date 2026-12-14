@@ -483,7 +483,7 @@ final class GeneralSettingsController
     private function wouldDisappear(ContentLoss $loss, ?Request $request): Response
     {
         $shown = $request === null || $this->lossTitles === null
-            ? $loss->withRows([], array_sum($loss->places)) // nobody says that they may be read
+            ? $loss->withoutRows() // nobody says that they may be read
             : $this->lossTitles->for($loss, $request);
         return Response::error(
             $loss->complete

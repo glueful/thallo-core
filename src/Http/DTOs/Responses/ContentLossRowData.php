@@ -12,6 +12,8 @@ final class ContentLossRowData implements ResponseData
 {
     /** @param list<string> $blocks */
     public function __construct(
+        /** @var ?string The name of the workspace it is in; null where that is the one of this request. */
+        public readonly ?string $workspace,
         /** @var string One of entry_published, entry_draft, layout, region, saved_section. */
         public readonly string $source,
         /** @var string An entry's uuid, `surface:target` of a layout, a region's slug, or a section's id. */
@@ -26,7 +28,7 @@ final class ContentLossRowData implements ResponseData
         public readonly ?string $scheduled_for,
         /** @var ?string Null for a saved section that is gone by now. */
         public readonly ?string $title,
-        /** @var ?string Its path in the admin; null for a saved section, and for an entry that is gone by now. */
+        /** @var ?string Its path in the admin; null for a saved section, an entry that is gone, another workspace. */
         public readonly ?string $link,
     ) {
     }

@@ -8,6 +8,7 @@ use Glueful\Database\Connection;
 use Thallo\Contracts\Themes\ContentLoss;
 use Thallo\Contracts\Themes\ContentLossSearch;
 use Thallo\Contracts\Themes\ContentWouldDisappear;
+use Thallo\Contracts\Themes\WorkspaceOutOfReach;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\Sources\EntryDraftsSource;
 use Thallo\Core\Content\Blocks\Sources\LayoutsSource;
@@ -293,6 +294,7 @@ final class DbContentLossSearch implements ContentLossSearch
             'scheduled_for' => $place['scheduled_for'],
             'title' => null,
             'link' => null,
+            'workspace_name' => null,
         ];
     }
 }

@@ -23,6 +23,9 @@ final class PgLiveContentLock implements LiveContentLock
 {
     private const POLL_MS = 100;
 
+    /** How long files may take to change while everybody who publishes waits. */
+    private const IDLE = '2min';
+
     public function __construct(private readonly Connection $db, private readonly float $waitSeconds = 10.0)
     {
     }
@@ -69,8 +72,10 @@ final class PgLiveContentLock implements LiveContentLock
             throw new LiveContentLost($e);
         }
         try {
-            // It stands idle while the files are changed. The second limit is new in PostgreSQL 17.
-            $this->db->getPDO()->exec("SELECT set_config(name, '0', true) FROM pg_settings"
+            // It stands idle while the files are changed, for longer than the host may allow. Not for ever: if
+            // this process hangs, nobody can publish. The second limit is new in PostgreSQL 17.
+            $this->db->getPDO()->exec("SELECT set_config(name, CASE name WHEN 'transaction_timeout' THEN '0'"
+                . " ELSE '" . self::IDLE . "' END, true) FROM pg_settings"
                 . " WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout')");
             $this->waitForIt();
             $check();

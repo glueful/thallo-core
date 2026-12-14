@@ -11,6 +11,7 @@ use Thallo\Contracts\Authorization\PermissionRequirementAuthority;
 use Thallo\Contracts\Layouts\LayoutSurfaceRegistry;
 use Thallo\Contracts\Themes\ContentLoss;
 use Thallo\Contracts\Themes\ContentLossTitles;
+use Thallo\Contracts\Themes\WorkspaceOutOfReach;
 use Thallo\Core\Content\Blocks\Sources\EntryDraftsSource;
 use Thallo\Core\Content\Blocks\Sources\LayoutsSource;
 use Thallo\Core\Content\Blocks\Sources\PublishedEntriesSource;
@@ -34,14 +35,29 @@ final class DbContentLossTitles implements ContentLossTitles
 
     public function for(ContentLoss $loss, Request $request): ContentLoss
     {
+        return $this->readable($loss, fn (): bool => $this->rights->allows($request, ['content.view']));
+    }
+
+    public function forTerminal(ContentLoss $loss): ContentLoss
+    {
+        return $this->readable($loss, static fn (): bool => true);
+    }
+
+    /** @param \Closure(): bool $isAllowed asked in each workspace */
+    private function readable(ContentLoss $loss, \Closure $isAllowed): ContentLoss
+    {
         $rows = [];
         $hidden = 0;
         foreach ($loss->places as $workspace => $places) {
             $workspace = (string) $workspace;
             $there = array_filter($loss->rows, static fn (array $row): bool => $row['workspace'] === $workspace);
             try {
-                $titled = $this->workspaces->in($workspace, fn (): ?array
-                    => $this->rights->allows($request, ['content.view']) ? $this->titled($there) : null);
+                $isHere = $this->workspaces->isHere($workspace);
+                $titled = $this->workspaces->in($workspace, fn (): ?array => match (true) {
+                    !$isAllowed() => null,
+                    $isHere => $this->titled($there),
+                    default => $this->elsewhere($workspace, $this->titled($there)),
+                });
             } catch (WorkspaceOutOfReach) {
                 $titled = null;
             }
@@ -50,6 +66,17 @@ final class DbContentLossTitles implements ContentLossTitles
         }
         ksort($rows); // the order they had
         return $loss->withRows(array_values($rows), $hidden);
+    }
+
+    /**
+     * @param array<int,Row> $rows
+     * @return array<int,Row>
+     */
+    private function elsewhere(string $workspace, array $rows): array
+    {
+        $name = $rows === [] ? null : $this->db->table('tenants')->select(['name'])
+            ->where('uuid', '=', $workspace)->first()['name'] ?? null;
+        return array_map(static fn (array $row): array => ['workspace_name' => $name, 'link' => null] + $row, $rows);
     }
 
     /**

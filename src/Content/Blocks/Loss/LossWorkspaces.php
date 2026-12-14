@@ -8,6 +8,7 @@ use Glueful\Bootstrap\ApplicationContext;
 use Glueful\Extensions\Contracts\Tenancy\CurrentTenantResolver;
 use Glueful\Extensions\Contracts\Tenancy\TenantContextRequiredException;
 use Glueful\Extensions\Contracts\Tenancy\TenantContextRunner;
+use Thallo\Contracts\Themes\WorkspaceOutOfReach;
 use Thallo\Tenancy\System\SystemFlags;
 
 /** The workspaces a search looks through, by uuid; '' is a site without workspaces. */
@@ -29,6 +30,14 @@ final class LossWorkspaces
         }
         $uuid = $this->current?->tenantUuid($this->context) ?? '';
         return $uuid !== '' ? $uuid : throw new TenantContextRequiredException('a search for blocks');
+    }
+
+    /** Whether it is the one of this request. In a terminal none is. */
+    public function isHere(string $workspace): bool
+    {
+        return $workspace === (string) ($this->flags->tenancyEnabled()
+            ? $this->current?->tenantUuid($this->context)
+            : '');
     }
 
     /**
