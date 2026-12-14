@@ -34,7 +34,7 @@ final class ContentLossController
         description: 'A change of theme that would hide content is refused with a search. On a large site it takes '
             . 'several requests: send this until `complete` is true, and go on with the id of the last answer, '
             . 'which is another one where the block types have changed. Only for the user who started it, for an '
-            . 'hour. `title` and `link` of a row are null for a user without `content.view`. Requires '
+            . 'hour. Without `content.view` there are no rows, and `rows_hidden` says how many. Requires '
             . '`content.manage` or `templates.manage`.',
         tags: ['Thallo Admin'],
     )]
@@ -49,8 +49,8 @@ final class ContentLossController
     #[ApiOperation(
         summary: 'The places where content would disappear',
         description: 'What a search has found so far, and the rows from `offset` on, those that visitors see first. '
-            . 'Only for the user who started it, for an hour. `title` and `link` of a row are null for a user '
-            . 'without `content.view`. Requires `content.manage` or `templates.manage`.',
+            . 'Only for the user who started it, for an hour. Without `content.view` there are no rows, and '
+            . '`rows_hidden` says how many. Requires `content.manage` or `templates.manage`.',
         tags: ['Thallo Admin'],
     )]
     #[QueryParam('offset', type: 'integer', description: 'The first row, from 0. Default 0.')]

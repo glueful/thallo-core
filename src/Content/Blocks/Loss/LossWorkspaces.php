@@ -35,14 +35,28 @@ final class LossWorkspaces
      * @template T
      * @param callable(): T $work
      * @return T
+     * @throws WorkspaceOutOfReach when the work could not even begin
      */
     public function in(string $workspace, callable $work): mixed
     {
+        if (($workspace !== '') !== $this->flags->tenancyEnabled()) {
+            throw new WorkspaceOutOfReach();
+        }
         if ($workspace === '') {
             return $work();
         }
-        return $this->runner === null
-            ? throw new TenantContextRequiredException('a search for blocks')
-            : $this->runner->runAsTenant($workspace, $work);
+        if ($this->runner === null) {
+            throw new TenantContextRequiredException('a search for blocks');
+        }
+        $hasBegun = false;
+        try {
+            return $this->runner->runAsTenant($workspace, static function () use ($work, &$hasBegun): mixed {
+                $hasBegun = true;
+                return $work();
+            });
+        } catch (\RuntimeException $e) {
+            // The contract does not say how it refuses. A database that fails is no refusal.
+            throw $hasBegun || $e instanceof \PDOException ? $e : new WorkspaceOutOfReach($e);
+        }
     }
 }

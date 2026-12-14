@@ -34,17 +34,22 @@ final class DbContentLossTitles implements ContentLossTitles
 
     public function for(ContentLoss $loss, Request $request): ContentLoss
     {
-        $byWorkspace = [];
-        foreach ($loss->rows as $at => $row) {
-            $byWorkspace[$row['workspace']][$at] = $row;
+        $rows = [];
+        $hidden = 0;
+        foreach ($loss->places as $workspace => $places) {
+            $workspace = (string) $workspace;
+            $there = array_filter($loss->rows, static fn (array $row): bool => $row['workspace'] === $workspace);
+            try {
+                $titled = $this->workspaces->in($workspace, fn (): ?array
+                    => $this->rights->allows($request, ['content.view']) ? $this->titled($there) : null);
+            } catch (WorkspaceOutOfReach) {
+                $titled = null;
+            }
+            $hidden += $titled === null ? $places : 0;
+            $rows += $titled ?? [];
         }
-        $rows = $loss->rows;
-        foreach ($byWorkspace as $workspace => $there) {
-            $there = $this->workspaces->in((string) $workspace, fn (): array
-                => $this->rights->allows($request, ['content.view']) ? $this->titled($there) : $there);
-            $rows = array_replace($rows, $there);
-        }
-        return $loss->withRows($rows);
+        ksort($rows); // the order they had
+        return $loss->withRows(array_values($rows), $hidden);
     }
 
     /**

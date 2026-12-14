@@ -53,7 +53,12 @@ final class GeneralSettingsController
     /** The most templates a refused theme is refused with by name. */
     private const NAMED_PROBLEMS = 5;
 
-    /** For tests: told when the last look is about to be made, and when it has been, inside the transaction. */
+    private const UNSAFE = 'The theme cannot be changed safely just now. Try again.';
+
+    /**
+     * For tests: told when a chosen theme is about to be stored (`found`), and in the transaction when the last
+     * look has been made (`looked`) and the theme is written (`stored`).
+     */
     private readonly ?\Closure $step;
 
     public function __construct(
@@ -152,14 +157,33 @@ final class GeneralSettingsController
     #[ApiResponse(422, description: 'Invalid value (non-positive page size, max < default, …).')]
     public function update(UpdateGeneralSettingsData $input, ?Request $request = null): Response
     {
+        $answer = $this->tryToStore($input, $request);
+        if ($answer instanceof ContentLoss && $answer->complete && !$answer->asks) {
+            // Visitors lose nothing. The lock was let go of for the search, so everything is worked out again,
+            // and only once: what changes again meanwhile is for the next save.
+            $this->settings->clearStoreCache();
+            $answer = $this->tryToStore($input, $request, $answer);
+        }
+        return $answer instanceof ContentLoss ? $this->wouldDisappear($answer, $request) : $answer;
+    }
+
+    /**
+     * @param ?ContentLoss $found what was found for this save, with nothing in it to ask about
+     * @return Response|ContentLoss what the theme would hide, and then nothing is stored
+     */
+    private function tryToStore(
+        UpdateGeneralSettingsData $input,
+        ?Request $request,
+        ?ContentLoss $found = null,
+    ): Response|ContentLoss {
         $theme = $this->themeToStore($input->theme);
         if ($theme === null || $this->themeLock === null) {
-            $done = $this->store($input, $theme, $request);
+            $done = $this->store($input, $theme, $request, $found);
         } else {
             // Until it is stored, nobody deletes or replaces the theme or edits its templates.
-            $store = function (bool $isLocked = true) use ($input, $theme, $request): Response|\Closure {
+            $store = function (bool $isLocked = true) use ($input, $theme, $request, $found): Response|\Closure {
                 $this->settings->clearStoreCache(); // what was read before the wait may have changed
-                return $this->store($input, $theme, $request, $isLocked);
+                return $this->store($input, $theme, $request, $found, $isLocked);
             };
             try {
                 $done = $this->themeLock->exclusive($store);
@@ -196,13 +220,14 @@ final class GeneralSettingsController
     /**
      * @param ?string $theme the choice to store: '' = clear it, null = leave it
      * @param bool $isLocked false = the host has no connection left for the lock on theme changes
-     * @return Response|\Closure(): Response a refusal, with nothing stored; or what is left once all is
-     *         stored, which needs no lock: telling who listens, and the answer
+     * @return Response|\Closure(): (Response|ContentLoss) a refusal, with nothing stored; or what is left to
+     *         do without the lock: telling who listens once all is stored, or looking for what would be lost
      */
     private function store(
         UpdateGeneralSettingsData $input,
         ?string $theme,
         ?Request $request,
+        ?ContentLoss $found = null,
         bool $isLocked = true,
     ): Response|\Closure {
         $errors = $this->validate($input, $theme);
@@ -215,17 +240,20 @@ final class GeneralSettingsController
         }
         $lost = $theme === null ? [] : $this->blocksLost($theme);
         if ($lost !== [] && !$isLocked) {
-            return Response::error('The theme cannot be changed safely just now. Try again.', 409);
+            return Response::error(self::UNSAFE, 409);
         }
         $user = ($request === null ? null : ActorHelper::uuidFromRequest($request)) ?? '';
-        $loss = null;
         $isConfirmed = false;
-        if ($lost !== []) {
-            [$loss, $isConfirmed] = $this->lossOf($theme, $lost, $input->hide_blocks, $user);
-            if (!$loss->complete || ($loss->asks && !$isConfirmed)) {
-                return fn (): Response => $this->wouldDisappear($loss, $request);
+        if ($lost !== [] && $found === null) {
+            $about = $this->about($theme, $lost);
+            $shown = $input->hide_blocks === null ? null : $this->contentLoss->find($input->hide_blocks, $user);
+            $shown = $shown?->about === $about ? $shown : null;
+            if ($shown?->complete !== true) {
+                return fn (): ContentLoss
+                    => ($shown === null ? null : $this->contentLoss->resume($shown->search, $user))
+                        ?? $this->contentLoss->start($user, $about, ['' => $lost]);
             }
-            $this->step('found');
+            [$found, $isConfirmed] = [$shown, true];
         }
 
         $themeBefore = $this->settings->themeOverride();
@@ -270,15 +298,15 @@ final class GeneralSettingsController
             ? $input->default_locale
             : null;
         $saved = null;
-        $choose = $theme === null ? null : match (true) {
-            $loss !== null => fn () => $this->liveContent->whileNobodyWrites(
-                fn () => $this->chooseThatHides($theme, $loss->search, $isConfirmed, $user),
-            ),
-            $this->liveContent !== null => fn () => $this->liveContent->whileWriting(
-                fn () => $this->settings->save(['theme' => $theme]),
-            ),
-            default => fn () => $this->settings->save(['theme' => $theme]),
+        $search = $lost === [] ? null : $found?->search;
+        $write = fn () => $this->chooseTheme((string) $theme, $search, $isConfirmed, $user);
+        $choose = match (true) {
+            $theme === null => null,
+            $this->liveContent === null => $write,
+            $lost !== [] => fn () => $this->liveContent->whileNobodyWrites($write),
+            default => fn () => $this->liveContent->whileWriting($write),
         };
+        $theme === null || $this->step('found');
         $first = function () use ($paletteKeys, $locale, $choose, &$saved): void {
             // A retried attempt overwrites $saved, so it holds the committed one (plan ruling 13).
             if ($this->paletteMutations !== null) {
@@ -300,7 +328,9 @@ final class GeneralSettingsController
         } catch (ContentWouldDisappear $refusal) {
             $this->settings->clearStoreCache();
             // What it found is stored now that the transaction has ended, and looked through without any lock.
-            return fn (): Response => $this->wouldDisappear($this->contentLoss->keep($refusal), $request);
+            return $isLocked
+                ? fn (): ContentLoss => $this->contentLoss->keep($refusal)
+                : Response::error(self::UNSAFE, 409);
         } catch (\Thallo\Core\Content\Palette\PaletteConflict $e) {
             $this->settings->clearStoreCache();
             return Response::error($e->getMessage(), 409, ['conflict' => $e->getMessage()]);
@@ -418,34 +448,22 @@ final class GeneralSettingsController
     }
 
     /**
-     * The search that was confirmed, or a new one. It is gone on with here, and stored at once.
+     * In the transaction, which may run again: what would go is worked out again each time, and so is where it
+     * is. Where nothing was lost before, others may still write, so only what takes the lock alone can say yes.
      *
-     * @param list<string> $lost
-     * @return array{ContentLoss, bool} and whether its list was complete when the owner confirmed it
+     * @param ?string $search null = nothing was lost a moment ago
      */
-    private function lossOf(string $theme, array $lost, ?string $search, string $user): array
-    {
-        $about = $this->about($theme, $lost);
-        $shown = $search === null ? null : $this->contentLoss->find($search, $user);
-        if ($shown?->about !== $about) {
-            $shown = null;
-        }
-        $loss = ($shown === null ? null : $this->contentLoss->resume($shown->search, $user))
-            ?? $this->contentLoss->start($user, $about, ['' => $lost]);
-        // One that had to start again has another id, and a list that nobody has seen.
-        return [$loss, $shown?->complete === true && $loss->search === $shown->search];
-    }
-
-    /** In the transaction, while nobody publishes: everything is looked at again, also what would go. */
-    private function chooseThatHides(string $theme, string $search, bool $isConfirmed, string $user): void
+    private function chooseTheme(string $theme, ?string $search, bool $isConfirmed, string $user): void
     {
         $lost = $this->blocksLost($theme);
         if ($lost !== []) {
             $about = $this->about($theme, $lost);
-            $this->contentLoss->assertConfirmed($search, $isConfirmed, $user, $about, ['' => $lost]);
+            // An id that no search has: it is refused, and looked for after this.
+            $this->contentLoss->assertConfirmed($search ?? '', $isConfirmed, $user, $about, ['' => $lost]);
         }
         $this->step('looked');
         $this->settings->save(['theme' => $theme]);
+        $this->step('stored');
     }
 
     /**
@@ -464,7 +482,9 @@ final class GeneralSettingsController
 
     private function wouldDisappear(ContentLoss $loss, ?Request $request): Response
     {
-        $shown = $request === null || $this->lossTitles === null ? $loss : $this->lossTitles->for($loss, $request);
+        $shown = $request === null || $this->lossTitles === null
+            ? $loss->withRows([], array_sum($loss->places)) // nobody says that they may be read
+            : $this->lossTitles->for($loss, $request);
         return Response::error(
             $loss->complete
                 ? 'This theme does not show some of the blocks on your site. Nothing was saved yet.'

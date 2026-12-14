@@ -60,22 +60,30 @@ final class DbContentLossSearch implements ContentLossSearch
         }
         $states = $kept['states'];
         $isTrue = true;
-        foreach ($states as $workspace => $state) {
-            $states[$workspace] = $this->workspaces->in(
-                (string) $workspace,
-                fn (): SearchState => $this->byTheSchemasNow($state),
-            );
-            $isTrue = $isTrue && $states[$workspace] === $state;
+        try {
+            foreach ($states as $workspace => $state) {
+                $states[$workspace] = $this->workspaces->in(
+                    (string) $workspace,
+                    fn (): SearchState => $this->byTheSchemasNow($state),
+                );
+                $isTrue = $isTrue && $states[$workspace] === $state;
+            }
+            return $isTrue
+                ? $this->goOn($search, $user, $kept, $seconds)
+                : $this->store($user, $kept['about'], $states, $seconds);
+        } catch (WorkspaceOutOfReach) {
+            return null;
         }
-        return $isTrue
-            ? $this->goOn($search, $user, $kept, $seconds)
-            : $this->store($user, $kept['about'], $states, $seconds);
     }
 
     public function find(string $search, string $user, int $offset = 0, int $limit = self::ROWS): ?ContentLoss
     {
         $kept = $this->searches->find($search, $user);
-        return $kept === null ? null : $this->describe($search, $kept['about'], $kept['states'], $offset, $limit);
+        try {
+            return $kept === null ? null : $this->describe($search, $kept['about'], $kept['states'], $offset, $limit);
+        } catch (WorkspaceOutOfReach) {
+            return null;
+        }
     }
 
     public function assertConfirmed(
@@ -224,7 +232,7 @@ final class DbContentLossSearch implements ContentLossSearch
         int $offset = 0,
         int $limit = self::ROWS,
     ): ContentLoss {
-        $blocks = $found = [];
+        $blocks = $found = $places = [];
         $totals = ['seen' => 0, 'drafts' => 0, 'saved_sections' => 0];
         $isComplete = true;
         $progress = 0;
@@ -236,6 +244,7 @@ final class DbContentLossSearch implements ContentLossSearch
             foreach ($state->slugs as $slug) {
                 $blocks[$slug] ??= (string) ($labels[$slug] ?? $slug);
             }
+            $places[(string) $workspace] = count($state->places);
             foreach ($state->places as $place) {
                 $totals[match (true) {
                     $place['seen'] => 'seen',
@@ -260,6 +269,7 @@ final class DbContentLossSearch implements ContentLossSearch
             $totals,
             array_slice($found, max(0, $offset), max(0, $limit)),
             $totals['seen'] > 0,
+            $places,
         );
     }
 

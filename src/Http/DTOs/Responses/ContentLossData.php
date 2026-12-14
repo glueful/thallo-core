@@ -24,6 +24,8 @@ final class ContentLossData implements ResponseData
         public readonly ContentLossTotalsData $totals,
         #[ArrayOf(ContentLossRowData::class)]
         public readonly array $rows,
+        /** @var int How many of all the places have no row here, because you may not view content there. */
+        public readonly int $rows_hidden,
     ) {
     }
 }

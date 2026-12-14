@@ -24,9 +24,9 @@ final class ContentLossRowData implements ResponseData
         public readonly bool $seen,
         /** @var ?string When a schedule publishes this draft, in UTC; else null. */
         public readonly ?string $scheduled_for,
-        /** @var ?string Null for a user without `content.view`. */
+        /** @var ?string Null for a saved section that is gone by now. */
         public readonly ?string $title,
-        /** @var ?string Its path in the admin; null without `content.view`, and for a saved section. */
+        /** @var ?string Its path in the admin; null for a saved section, and for an entry that is gone by now. */
         public readonly ?string $link,
     ) {
     }
