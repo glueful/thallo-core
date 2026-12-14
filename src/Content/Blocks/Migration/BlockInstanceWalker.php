@@ -31,14 +31,18 @@ final class BlockInstanceWalker
      * registry schema, so unknown types' children are unreachable — acceptable:
      * their data cannot be interpreted anyway.
      *
+     * A site draws them all the same, if the template of the deleted type asks for them. $inUnknown is for whoever
+     * has to know that: each list in such a block's data is then taken for blocks, where its items look like
+     * some. That can report one that nothing draws, and changes nothing.
+     *
      * @param array<string,mixed> $fields
      * @return list<string> distinct block-type slugs present (nested, capped)
      */
-    public function slugsIn(array $fields, ContentTypeSchema $entrySchema): array
+    public function slugsIn(array $fields, ContentTypeSchema $entrySchema, bool $inUnknown = false): array
     {
         $found = [];
         foreach ($this->blocksFieldNames($entrySchema) as $name) {
-            $this->collectSlugs($fields[$name] ?? null, 1, $found);
+            $this->collectSlugs($fields[$name] ?? null, 1, $found, $inUnknown);
         }
         return array_keys($found);
     }
@@ -139,7 +143,7 @@ final class BlockInstanceWalker
     }
 
     /** @param array<string,bool> $found */
-    private function collectSlugs(mixed $list, int $depth, array &$found): void
+    private function collectSlugs(mixed $list, int $depth, array &$found, bool $inUnknown): void
     {
         if (!is_array($list) || !array_is_list($list) || $depth > BlockDepth::MAX) {
             return;
@@ -151,11 +155,13 @@ final class BlockInstanceWalker
             }
             $found[$item['type']] = true;
             $schema = $this->registry->schemasBySlug()[$item['type']] ?? null;
-            if ($schema === null) {
-                continue; // no schema, no descent
-            }
-            foreach ($this->nestedBlockFields($schema) as $inner) {
-                $this->collectSlugs($item['data'][$inner] ?? null, $depth + 1, $found);
+            $lists = match (true) {
+                $schema !== null => $this->nestedBlockFields($schema),
+                $inUnknown => array_keys($item['data']),
+                default => [], // no schema, no descent
+            };
+            foreach ($lists as $inner) {
+                $this->collectSlugs($item['data'][$inner] ?? null, $depth + 1, $found, $inUnknown);
             }
         }
     }

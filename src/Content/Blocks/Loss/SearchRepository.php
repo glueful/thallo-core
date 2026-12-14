@@ -6,6 +6,7 @@ namespace Thallo\Core\Content\Blocks\Loss;
 
 use Glueful\Database\Connection;
 use Glueful\Helpers\Utils;
+use Thallo\Contracts\Themes\ContentLossUnavailable;
 
 /**
  * The stored searches for blocks that a change would hide. One belongs to the user who started it and lives
@@ -17,6 +18,9 @@ final class SearchRepository
     public const SECONDS = 3600;
 
     private const TABLE = 'block_searches';
+
+    /** PostgreSQL's code for a table that is not there. */
+    private const NO_TABLE = '42P01';
 
     public function __construct(private readonly Connection $db)
     {
@@ -31,13 +35,13 @@ final class SearchRepository
     {
         $this->expire();
         $uuid = Utils::generateNanoID();
-        $this->db->table(self::TABLE)->insert([
+        self::inTable(fn () => $this->db->table(self::TABLE)->insert([
             'uuid' => $uuid,
             'user_uuid' => $user,
             'about' => $about,
             'state' => self::encode($states),
             'created_at' => gmdate('Y-m-d H:i:s'),
-        ]);
+        ]));
         return $uuid;
     }
 
@@ -47,12 +51,12 @@ final class SearchRepository
      */
     public function find(string $uuid, string $user): ?array
     {
-        $row = $this->db->table(self::TABLE)
+        $row = self::inTable(fn (): ?array => $this->db->table(self::TABLE)
             ->selectRaw('uuid, about, state, xmin::text AS revision')
             ->where('uuid', '=', $uuid)
             ->where('user_uuid', '=', $user)
             ->where('created_at', '>=', self::oldest())
-            ->first();
+            ->first());
         return $row === null ? null : [
             'uuid' => (string) $row['uuid'],
             'about' => (string) $row['about'],
@@ -81,10 +85,35 @@ final class SearchRepository
         return $search->update(['state' => self::encode($states)]) > 0;
     }
 
-    /** Deletes those that are too old; every new one does it, so nothing else has to. */
+    /**
+     * Deletes those that are too old. Every new one does it, and so does a daily job, for whoever never starts
+     * another ({@see \Thallo\Core\Content\Console\PrunePaletteHistoryCommand}).
+     */
     public function expire(): int
     {
-        return (int) $this->db->table(self::TABLE)->where('created_at', '<', self::oldest())->delete();
+        return self::inTable(
+            fn (): int => (int) $this->db->table(self::TABLE)->where('created_at', '<', self::oldest())->delete(),
+        );
+    }
+
+    /**
+     * @template T
+     * @param \Closure(): T $query
+     * @return T
+     * @throws ContentLossUnavailable where the table is not there yet: the new code runs before its migrations have
+     */
+    private static function inTable(\Closure $query): mixed
+    {
+        try {
+            return $query();
+        } catch (\Throwable $e) {
+            for ($why = $e; $why !== null; $why = $why->getPrevious()) {
+                if ($why instanceof \PDOException && ($why->errorInfo[0] ?? null) === self::NO_TABLE) {
+                    throw ContentLossUnavailable::beforeMigrations($e);
+                }
+            }
+            throw $e;
+        }
     }
 
     /** @param array<string,SearchState> $states */

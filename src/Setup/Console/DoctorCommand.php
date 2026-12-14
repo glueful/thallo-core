@@ -183,7 +183,10 @@ final class DoctorCommand extends BaseCommand
             . $readOnly . 'Run php glueful thallo:tenancy:' . ($off ? 'disable' : 'enable') . '.');
     }
 
-    /** Published blocks that the theme cannot show. Null before the migrations, and where Thallo renders no pages. */
+    /**
+     * Blocks that visitors should see and the theme cannot show. Null before the migrations, and where Thallo
+     * renders no pages.
+     */
     private function blocksCheck(): ?Check
     {
         try {
@@ -194,7 +197,7 @@ final class DoctorCommand extends BaseCommand
             $isBeforeSetup = $e instanceof \PDOException && ($e->errorInfo[0] ?? null) === '42P01';
             return $isBeforeSetup ? null : Check::warnOfContent(
                 'undrawn-blocks',
-                'Could not look for published blocks the theme cannot show: ' . $e->getMessage(),
+                'Could not look for blocks that the theme cannot show: ' . $e->getMessage(),
             );
         }
     }

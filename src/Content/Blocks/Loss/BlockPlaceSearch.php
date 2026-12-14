@@ -19,21 +19,24 @@ use Thallo\Core\Content\Schema\ContentTypeSchema;
 /**
  * Finds every place that given block types are used in: published pages, drafts, layouts, the header and
  * footer, and saved sections, at every depth and in every language. It goes in steps, one document after
- * the other, and remembers of each place which row it read and whether that row has been written since:
- * its id, and PostgreSQL's `xmin`, which every write changes. A version's uuid or a `lock_version` would
- * not do: an import rewrites a published version under its uuid, and a draft that was discarded and made
- * again starts at the same lock version.
+ * the other, and remembers of each document which row it read and whether that row has been written since
+ * ({@see DocumentMarks}): its id, and PostgreSQL's `xmin`, which every write changes. A version's uuid or a
+ * `lock_version` would not do: an import rewrites a published version under its uuid, and a draft that was
+ * discarded and made again starts at the same lock version.
  *
  * It reads the documents itself, not through {@see \Thallo\Core\Content\Blocks\Sources\BlockDocumentSources}:
  * a mark has to come from the same statement as the content it stands for.
  *
  * It looks through the workspace it runs in. What comes or goes between two steps may be missed or be there
- * still; whoever relies on a finished search compares {@see marks()} and has the differences {@see reread()}.
+ * still; whoever relies on a finished search compares the {@see digests()} and has it {@see catchUp()}.
  */
 final class BlockPlaceSearch
 {
     /** How many documents are read from the database at once. */
     private const BATCH = 50;
+
+    /** Where so many are large, fewer: so much JSON, and one document that is larger by itself. */
+    private const BATCH_BYTES = 8_000_000;
 
     private const SOURCES = [PublishedEntriesSource::ID, EntryDraftsSource::ID, LayoutsSource::ID, RegionsSource::ID,
         SavedSectionsSource::ID];
@@ -44,21 +47,34 @@ final class BlockPlaceSearch
     /** The type of whatever looks like a block, at any depth. */
     private const TYPES = '$.** ? (exists(@.type) && exists(@.data)).type';
 
-    /** From the start of a publish to its end a schedule is `processing`, and the draft not published yet. */
-    private const PUBLISHES = " FROM entry_schedules s WHERE s.entry_uuid = d.entry_uuid AND s.locale = d.locale"
-        . " AND s.action = 'publish' AND s.status IN ('pending', 'processing')";
+    private const PUBLISH = 'SELECT s.id, s.uuid, s.status, s.run_at FROM entry_schedules s'
+        . " WHERE s.entry_uuid = d.entry_uuid AND s.locale = d.locale AND s.action = 'publish' AND s.status = ";
 
     /**
-     * For each source: the column it is ordered by, and the SQL of a place's name without the source, of its
-     * mark, and of the rest that is read with it.
+     * The schedules that will publish a draft. From the start of a publish to its end one is `processing`, and the
+     * draft not published yet. Each of the two has an index of its own; asked for together, every draft would
+     * go through all the schedules that wait.
+     */
+    private const PUBLISHES = ' FROM (' . self::PUBLISH . "'pending' UNION ALL " . self::PUBLISH . "'processing') s";
+
+    /**
+     * The content types with a field of blocks, as {@see BlockContentTypes} picks them. It is asked in the database, so
+     * that one statement can be about many workspaces.
+     */
+    private const HAS_BLOCKS = "status <> 'deleted' AND schema::jsonb @> '[{\"type\": \"blocks\"}]'::jsonb";
+
+    /**
+     * For each source: the column it is ordered by, and the SQL of a place's name without the source, of what its
+     * mark is made from, of its content, and of the rest that is read with it. The column's table is the one
+     * that says which workspace a document belongs to.
      */
     private const COLUMNS = [
         PublishedEntriesSource::ID => [
             'p.id',
             "p.entry_uuid || ':' || p.locale",
             "concat_ws(' ', p.id, p.version_uuid, v.id, v.xmin::text, e.status)",
-            'p.entry_uuid AS document, p.locale, p.version_uuid AS version, e.content_type_uuid AS type,'
-                . ' v.fields AS content',
+            'v.fields',
+            'e.content_type_uuid AS type',
         ],
         EntryDraftsSource::ID => [
             'd.id',
@@ -66,26 +82,29 @@ final class BlockPlaceSearch
             "concat_ws(' ', d.id, d.xmin::text, e.status,"
                 . " (SELECT string_agg(concat_ws(' ', s.uuid, s.status, s.run_at), ' ' ORDER BY s.id)"
                 . self::PUBLISHES . '))',
-            'd.entry_uuid AS document, d.locale, d.lock_version AS version, e.content_type_uuid AS type,'
-                . ' d.fields AS content, (SELECT min(s.run_at)' . self::PUBLISHES . ') AS scheduled_for',
+            'd.fields',
+            'e.content_type_uuid AS type, (SELECT min(s.run_at)' . self::PUBLISHES . ') AS scheduled_for',
         ],
         LayoutsSource::ID => [
             'l.id',
             "l.surface || ':' || l.target",
             "concat_ws(' ', l.id, l.xmin::text)",
-            "l.surface || ':' || l.target AS document, l.lock_version AS version, l.blocks AS content",
+            'l.blocks',
+            'NULL AS type',
         ],
         RegionsSource::ID => [
             'r.slug',
             'r.slug',
             "concat_ws(' ', r.slug, r.xmin::text)",
-            'r.slug AS document, r.lock_version AS version, r.blocks AS content',
+            'r.blocks',
+            'NULL AS type',
         ],
         SavedSectionsSource::ID => [
             'x.id',
             'x.id',
             "concat_ws(' ', x.id, x.xmin::text)",
-            'x.id AS document, x.lock_version AS version, x.block AS content',
+            'x.block',
+            'NULL AS type',
         ],
     ];
 
@@ -124,89 +143,137 @@ final class BlockPlaceSearch
      */
     public function typesSeenIn(string $source): array
     {
-        $content = match ($source) {
-            PublishedEntriesSource::ID => 'v.fields',
-            EntryDraftsSource::ID => 'd.fields',
-            LayoutsSource::ID => 'l.blocks',
-            RegionsSource::ID => 'r.blocks',
-        };
-        $rows = $this->from($source, $this->schemas(), true)
-            ?->selectRaw("jsonb_path_query({$content}::jsonb, ?::jsonpath) #>> '{}' AS slug", [self::TYPES])
+        if (!in_array($source, self::SEEN, true)) {
+            throw new \InvalidArgumentException("Visitors see nothing of '{$source}'.");
+        }
+        $content = self::COLUMNS[$source][3];
+        $rows = $this->from($source, true)
+            ->selectRaw("jsonb_path_query({$content}::jsonb, ?::jsonpath) #>> '{}' AS slug", [self::TYPES])
             ->distinct()
-            ->get() ?? [];
+            ->get();
         return array_map('strval', array_column($rows, 'slug'));
     }
 
     /**
-     * What is there now, without reading any content.
+     * Whether a document has changed, for many workspaces at once and without reading any content: one statement
+     * for each source. {@see SearchState::changedSources()} compares them with what a search has read.
      *
-     * @return array<string,string> place => mark
+     * @param list<string> $workspaces [''] on a site without any; else {@see LossWorkspaces::across()} has to
+     *        let the query see all of them
+     * @return array<string,array<string,string>> workspace => source => digest
      */
-    public function marks(): array
+    public function digests(array $workspaces): array
     {
-        $schemas = $this->schemas();
-        $marks = [];
+        $digests = array_fill_keys($workspaces, array_fill_keys(self::SOURCES, DocumentMarks::digest('')));
         foreach (self::SOURCES as $source) {
             [$key, $name, $mark] = self::COLUMNS[$source];
-            $rows = $this->from($source, $schemas)?->selectRaw("{$name} AS name, {$mark} AS mark")
-                ->orderBy($key)->get() ?? [];
-            foreach ($rows as $row) {
-                $marks["{$source}:{$row['name']}"] = (string) $row['mark'];
+            $of = explode('.', $key)[0] . '.tenant_uuid';
+            $rows = self::ofEach($this->from($source), $workspaces, $of, DocumentMarks::sqlDigest($name, $mark));
+            foreach ($rows as $workspace => $digest) {
+                $digests[$workspace][$source] = $digest;
             }
         }
-        return $marks;
+        return $digests;
     }
 
     /**
      * Which fields the content is looked for in: a block type or a content type whose fields have changed gives
      * another answer about the same documents.
+     *
+     * @param list<string> $workspaces as for {@see digests()}
+     * @return array<string,string> workspace => what it goes by
      */
-    public function schemasNow(): string
+    public function schemasNow(array $workspaces): array
     {
-        $blocks = array_column($this->blockTypes->all(), 'schema', 'slug');
-        $contents = array_map(static fn (ContentTypeSchema $type): array => $type->toArray(), $this->schemas());
-        ksort($blocks);
-        ksort($contents);
-        return hash('xxh128', json_encode([$blocks, $contents], JSON_THROW_ON_ERROR));
+        $hash = static fn (string $key): string => "encode(sha256(convert_to(string_agg({$key} || ' ' || schema::text,"
+            . " chr(10) ORDER BY {$key}), 'UTF8')), 'hex')";
+        $blocks = self::ofEach($this->db->table('block_types'), $workspaces, 'tenant_uuid', $hash('slug'));
+        $contents = self::ofEach(
+            $this->db->table('content_types')->whereRaw(self::HAS_BLOCKS),
+            $workspaces,
+            'tenant_uuid',
+            $hash('uuid'),
+        );
+        $schemas = [];
+        foreach ($workspaces as $workspace) {
+            $schemas[$workspace] = hash(
+                'xxh128',
+                ($blocks[$workspace] ?? '') . ' ' . ($contents[$workspace] ?? ''),
+            );
+        }
+        return $schemas;
     }
 
     /**
-     * Reads these places again and replaces what the state has of them. One that is gone is gone from the
+     * @param list<string> $workspaces as for {@see digests()}
+     * @param list<string> $slugs
+     * @return array<string,array<string,string>> workspace => block type => its label
+     */
+    public function labels(array $workspaces, array $slugs): array
+    {
+        $isOne = $workspaces === [''];
+        $types = $this->db->table('block_types')->whereIn('slug', $slugs);
+        $labels = [];
+        $rows = $slugs === [] ? [] : ($isOne ? $types : $types->whereIn('tenant_uuid', $workspaces))
+            ->select($isOne ? ['slug', 'label'] : ['slug', 'label', 'tenant_uuid'])->get();
+        foreach ($rows as $row) {
+            $labels[(string) ($row['tenant_uuid'] ?? '')][(string) $row['slug']] = (string) $row['label'];
+        }
+        return $labels;
+    }
+
+    /**
+     * Reads what has changed since the search read it, and nothing else. A document that is gone is gone from the
      * state too; one that it did not have is added.
      *
-     * @param list<string> $places as {@see marks()} names them
+     * @param list<string> $sources where something has ({@see SearchState::changedSources()})
+     * @param int $limit how many documents may have
+     * @return ?array{SearchState, int} with how many had; null = more than the limit, and nothing was read
      */
-    public function reread(SearchState $state, array $places): SearchState
+    public function catchUp(SearchState $state, array $sources, int $limit): ?array
     {
-        return $places === [] ? $state : $this->withTheBlockTypesHere(function () use ($state, $places): SearchState {
+        $marks = $state->marks;
+        $new = $gone = [];
+        $changed = 0;
+        foreach ($sources as $source) {
+            $had = array_fill_keys(DocumentMarks::each($marks[$source] ?? ''), true);
+            $has = array_fill_keys(DocumentMarks::each($this->marksNow($source)), true);
+            $new[$source] = array_map('strval', array_keys(array_diff_key($has, $had)));
+            $gone[$source] = array_map('strval', array_keys(array_diff_key($had, $has)));
+            $changed += DocumentMarks::names([...$new[$source], ...$gone[$source]]);
+            if ($changed > $limit) {
+                return null;
+            }
+            $marks[$source] = implode('', array_map('strval', array_keys(array_intersect_key($had, $has))));
+        }
+        if ($changed === 0) {
+            return [$state, 0];
+        }
+        $old = array_fill_keys(array_map(bin2hex(...), array_merge(...array_values($gone))), true);
+        $found = array_filter($state->found, static fn (string $of): bool => !isset($old[FoundPlace::mark($of)]));
+        return [$this->withTheBlockTypesHere(function () use ($state, $marks, $found, $new): SearchState {
             $schemas = $this->schemas();
-            $marks = $state->marks;
-            $found = $state->places;
-            $left = array_fill_keys($places, true);
-            foreach (self::SOURCES as $source) {
-                $names = [];
-                foreach ($places as $place) {
-                    if (str_starts_with($place, "{$source}:")) {
-                        $names[] = substr($place, strlen($source) + 1);
-                    }
-                }
-                foreach (array_chunk($names, self::BATCH) as $chunk) {
-                    foreach ($this->named($source, $schemas, $chunk) as $row) {
+            foreach ($new as $source => $of) {
+                $sizes = $of === [] ? [] : $this->sizes($source, $this->from($source)->whereRaw(
+                    "encode({$this->mark($source)}, 'hex') IN (" . implode(', ', array_fill(0, count($of), '?')) . ')',
+                    array_map(bin2hex(...), $of),
+                ));
+                foreach (self::batches($sizes) as $positions) {
+                    foreach ($this->documents($source, $positions) as $row) {
                         $this->take($state->slugs, $source, $row, $schemas, $marks, $found);
-                        unset($left["{$source}:{$row['name']}"]);
                     }
                 }
             }
             return new SearchState(
                 $state->slugs,
-                array_diff_key($marks, $left),
-                array_diff_key($found, $left),
+                array_filter($marks, static fn (string $of): bool => $of !== ''),
+                $found,
                 $state->at,
                 $state->complete,
                 $state->progress,
                 $state->schemas,
             );
-        });
+        }), $changed];
     }
 
     private function step(SearchState $state, int $until, bool $isSeenOnly = false): SearchState
@@ -215,40 +282,55 @@ final class BlockPlaceSearch
         $schemas = $this->schemas();
         [$from, $after] = $state->at === '' ? [$sources[0], null] : explode(':', $state->at, 2);
         $marks = $state->marks;
-        $found = $state->places;
+        $found = $state->found;
         foreach (array_slice($sources, (int) array_search($from, $sources, true)) as $source) {
             do {
-                $rows = $this->after($source, $schemas, $after, $isSeenOnly);
-                foreach ($rows as $row) {
-                    $this->take($state->slugs, $source, $row, $schemas, $marks, $found);
-                    $after = (string) $row['position'];
-                    if (hrtime(true) >= $until) {
-                        $progress = max($state->progress, $this->progress(count($marks), $schemas, $isSeenOnly));
-                        return new SearchState(
-                            $state->slugs,
-                            $marks,
-                            $found,
-                            "{$source}:{$after}",
-                            false,
-                            $progress,
-                            $state->schemas,
-                        );
+                $next = $this->from($source, $isSeenOnly)->limit(self::BATCH);
+                $sizes = $this->sizes(
+                    $source,
+                    $after === null ? $next : $next->where(self::COLUMNS[$source][0], '>', $after),
+                );
+                foreach (self::batches($sizes) as $positions) {
+                    foreach ($this->documents($source, $positions) as $row) {
+                        $this->take($state->slugs, $source, $row, $schemas, $marks, $found);
+                        if (hrtime(true) >= $until) {
+                            return $this->stopped($state, $marks, $found, "{$source}:{$row['position']}", $isSeenOnly);
+                        }
                     }
+                    $after = end($positions);
                 }
-            } while (count($rows) === self::BATCH);
+            } while (count($sizes) === self::BATCH);
             $after = null;
         }
         return new SearchState($state->slugs, $marks, $found, '', true, 100, $state->schemas);
     }
 
-    /** @param array<string,ContentTypeSchema> $schemas */
-    private function progress(int $read, array $schemas, bool $isSeenOnly): int
-    {
+    /**
+     * @param array<string,string> $marks
+     * @param array<string,string> $found
+     */
+    private function stopped(
+        SearchState $state,
+        array $marks,
+        array $found,
+        string $at,
+        bool $isSeenOnly,
+    ): SearchState {
         $all = 0;
         foreach ($isSeenOnly ? self::SEEN : self::SOURCES as $source) {
-            $all += $this->from($source, $schemas, $isSeenOnly)?->count() ?? 0;
+            $all += $this->from($source, $isSeenOnly)->count();
         }
-        return min(99, intdiv(100 * $read, max(1, $all)));
+        $read = array_sum(array_map(DocumentMarks::count(...), $marks));
+        $progress = min(99, intdiv(100 * $read, max(1, $all)));
+        return new SearchState(
+            $state->slugs,
+            $marks,
+            $found,
+            $at,
+            false,
+            max($state->progress, $progress),
+            $state->schemas,
+        );
     }
 
     /**
@@ -258,7 +340,7 @@ final class BlockPlaceSearch
      * @param array<string,mixed> $row
      * @param array<string,ContentTypeSchema> $schemas
      * @param array<string,string> $marks
-     * @param array<string,array<string,mixed>> $found
+     * @param array<string,string> $found
      */
     private function take(
         array $slugs,
@@ -269,105 +351,136 @@ final class BlockPlaceSearch
         array &$found,
     ): void {
         $place = "{$source}:{$row['name']}";
-        $marks[$place] = (string) $row['mark'];
+        $marks[$source] = ($marks[$source] ?? '') . hex2bin((string) $row['mark']);
         $content = BlockContentTypes::decode($row['content']);
         $fields = match ($source) {
             PublishedEntriesSource::ID, EntryDraftsSource::ID => $content,
             SavedSectionsSource::ID => ['blocks' => [$content]],
             default => ['blocks' => array_values($content)],
         };
-        $schema = isset($row['type']) ? $schemas[(string) $row['type']] : self::blocksOnly();
-        $blocks = array_values(array_intersect($slugs, $this->walker->slugsIn($fields, $schema)));
+        // A content type that came meanwhile has no fields yet that this search would know of.
+        $schema = isset($row['type'])
+            ? $schemas[(string) $row['type']] ?? ContentTypeSchema::fromArray([])
+            : self::blocksOnly();
+        $blocks = array_values(array_intersect($slugs, $this->walker->slugsIn($fields, $schema, true)));
         if ($blocks === []) {
             unset($found[$place]);
             return;
         }
         $scheduled = isset($row['scheduled_for']) ? (string) $row['scheduled_for'] : null;
-        $found[$place] = [
-            'source' => $source,
-            'id' => (string) $row['document'],
-            'locale' => isset($row['locale']) ? (string) $row['locale'] : null,
-            'version' => (string) $row['version'],
-            'blocks' => $blocks,
-            'seen' => match ($source) {
+        $found[$place] = FoundPlace::pack(
+            (string) $row['mark'],
+            match ($source) {
                 EntryDraftsSource::ID => $scheduled !== null,
                 SavedSectionsSource::ID => false,
                 default => true,
             },
-            'scheduled_for' => $scheduled === null ? null
+            $scheduled === null ? null
                 : (new \DateTimeImmutable($scheduled, new \DateTimeZone('UTC')))->format('Y-m-d\TH:i:s\Z'),
-        ];
+            $blocks,
+        );
+    }
+
+    /** The marks of all that is there now, without reading any content. */
+    private function marksNow(string $source): string
+    {
+        $all = $this->from($source)
+            ->selectRaw("encode(string_agg({$this->mark($source)}, ''::bytea), 'hex') AS marks")->first();
+        return (string) hex2bin((string) ($all['marks'] ?? ''));
+    }
+
+    private function mark(string $source): string
+    {
+        return DocumentMarks::sql(self::COLUMNS[$source][1], self::COLUMNS[$source][2]);
+    }
+
+    /** @return array<string,int> position => bytes of JSON, in their order */
+    private function sizes(string $source, QueryBuilder $documents): array
+    {
+        [$key, , , $content] = self::COLUMNS[$source];
+        $sizes = [];
+        $rows = $documents->selectRaw("{$key} AS position, octet_length({$content}::text) AS bytes")
+            ->orderBy($key)->get();
+        foreach ($rows as $row) {
+            $sizes[(string) $row['position']] = (int) $row['bytes'];
+        }
+        return $sizes;
     }
 
     /**
-     * @param array<string,ContentTypeSchema> $schemas
-     * @param ?string $after the last one's position; null = from the first
-     * @return list<array<string,mixed>>
+     * @param array<string,int> $sizes
+     * @return list<non-empty-list<string>> the positions that are read at once
      */
-    private function after(string $source, array $schemas, ?string $after, bool $isSeenOnly): array
+    private static function batches(array $sizes): array
     {
-        $key = self::COLUMNS[$source][0];
-        $documents = $this->documents($source, $schemas, $isSeenOnly);
-        if ($after !== null) {
-            $documents?->where($key, '>', $after);
+        $batches = [];
+        $bytes = 0;
+        foreach ($sizes as $position => $size) {
+            $bytes += $size;
+            if ($batches === [] || $bytes > self::BATCH_BYTES || count(end($batches)) === self::BATCH) {
+                $batches[] = [];
+                $bytes = $size;
+            }
+            $batches[array_key_last($batches)][] = (string) $position;
         }
-        return $documents?->orderBy($key)->limit(self::BATCH)->get() ?? [];
+        return $batches;
     }
 
     /**
-     * @param array<string,ContentTypeSchema> $schemas
-     * @param list<string> $names
+     * @param non-empty-list<string> $positions
      * @return list<array<string,mixed>>
      */
-    private function named(string $source, array $schemas, array $names): array
+    private function documents(string $source, array $positions): array
     {
-        $documents = $this->documents($source, $schemas);
-        $entry = match ($source) {
-            PublishedEntriesSource::ID => 'p.entry_uuid',
-            EntryDraftsSource::ID => 'd.entry_uuid',
-            default => null,
-        };
-        if ($entry !== null) {
-            // The name is put together from two columns and has no index; this one has.
-            $documents?->whereIn($entry, array_map(static fn (string $n): string => explode(':', $n)[0], $names));
-        }
-        $marks = implode(', ', array_fill(0, count($names), '?'));
-        return $documents?->whereRaw(self::COLUMNS[$source][1] . " IN ({$marks})", $names)->get() ?? [];
-    }
-
-    /** @param array<string,ContentTypeSchema> $schemas */
-    private function documents(string $source, array $schemas, bool $isSeenOnly = false): ?QueryBuilder
-    {
-        [$key, $name, $mark, $rest] = self::COLUMNS[$source];
-        return $this->from($source, $schemas, $isSeenOnly)
-            ?->selectRaw("{$key} AS position, {$name} AS name, {$mark} AS mark, {$rest}");
+        [$key, $name, , $content, $rest] = self::COLUMNS[$source];
+        return $this->from($source)
+            ->selectRaw("{$key} AS position, {$name} AS name, encode({$this->mark($source)}, 'hex') AS mark, {$rest},"
+                . " {$content} AS content")
+            ->whereIn($key, $positions)->orderBy($key)->get();
     }
 
     /**
      * What counts as a place. Through the query builder, which narrows it to the workspace; what is joined
      * belongs to the same entry.
      *
-     * @param array<string,ContentTypeSchema> $schemas
      * @param bool $isSeenOnly leaves out the drafts that are not scheduled
-     * @return ?QueryBuilder null where no content type has blocks
      */
-    private function from(string $source, array $schemas, bool $isSeenOnly = false): ?QueryBuilder
+    private function from(string $source, bool $isSeenOnly = false): QueryBuilder
     {
         $documents = match ($source) {
             LayoutsSource::ID => $this->db->table('layouts as l')->whereNotNull('l.blocks'),
             RegionsSource::ID => $this->db->table('regions as r'),
             SavedSectionsSource::ID => $this->db->table('saved_sections as x'),
-            default => $schemas === [] ? null : ($source === EntryDraftsSource::ID
+            default => ($source === EntryDraftsSource::ID
                 ? $this->db->table('entry_drafts as d')->join('entries as e', 'e.uuid', '=', 'd.entry_uuid')
                 : $this->db->table('entry_publications as p')
                     ->join('entries as e', 'e.uuid', '=', 'p.entry_uuid')
                     ->join('entry_versions as v', 'v.uuid', '=', 'p.version_uuid'))
-                ->whereIn('e.content_type_uuid', array_map('strval', array_keys($schemas)))
+                ->whereRaw('e.content_type_uuid IN (SELECT uuid FROM content_types WHERE ' . self::HAS_BLOCKS . ')')
                 ->where('e.status', '!=', 'deleted'),
         };
         return $isSeenOnly && $source === EntryDraftsSource::ID
-            ? $documents?->whereRaw('EXISTS (SELECT 1' . self::PUBLISHES . ')')
+            ? $documents->whereRaw('EXISTS (SELECT 1' . self::PUBLISHES . ')')
             : $documents;
+    }
+
+    /**
+     * @param list<string> $workspaces
+     * @param string $column which one a row belongs to; there is none on a site without workspaces
+     * @param string $sql of one value, an aggregate
+     * @return array<string,string> workspace => the value, where it has any row
+     */
+    private static function ofEach(QueryBuilder $rows, array $workspaces, string $column, string $sql): array
+    {
+        if ($workspaces === ['']) {
+            return ['' => (string) ($rows->selectRaw("{$sql} AS value")->first()['value'] ?? '')];
+        }
+        return array_map('strval', array_column(
+            $rows->whereIn($column, $workspaces)->selectRaw("{$column} AS workspace, {$sql} AS value")
+                ->groupBy($column)->get(),
+            'value',
+            'workspace',
+        ));
     }
 
     /** @return array<string,ContentTypeSchema> content type uuid => schema, of those with blocks */

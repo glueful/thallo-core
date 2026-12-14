@@ -128,9 +128,10 @@ final class UndrawnBlocksCheck
             return ['places' => '', 'maybe' => [], 'isAll' => $isToldAll];
         }
         $state = $this->places->goThroughSeen(SearchState::for($undrawn), max(0.0, $until - microtime(true)));
-        $count = count($state->places);
-        $blocks = array_values(array_unique(array_merge(...array_values(array_column($state->places, 'blocks')))));
-        $scheduled = count(array_filter(array_column($state->places, 'scheduled_for')));
+        $places = $state->places();
+        $count = count($places);
+        $blocks = array_values(array_unique(array_merge(...array_values(array_column($places, 'blocks')))));
+        $scheduled = count(array_filter(array_column($places, 'scheduled_for')));
         return [
             'places' => $count === 0 ? '' : $count . ($count === 1 ? ' place (' : ' places (')
                 . implode(', ', self::named($blocks, $labels)) . ')'
