@@ -23,9 +23,9 @@ use function db;
  * Pre-launch, one-off retirement of the deprecated `account-link` block (physically removed —
  * this is not a migration, there is nothing to migrate TO). For every tenant, in a single
  * transaction:
- *  - Fails closed: if {@see BlockUsageScanner} reports any entry draft/publication still
- *    referencing the block (its scan scope — drafts + pinned publications only, never regions),
- *    the tenant is left untouched and reported for operator review.
+ *  - Fails closed: if {@see BlockUsageScanner} finds the block in an entry draft/publication, a
+ *    layout or a saved section, which this command does not clean, the tenant is left untouched and
+ *    what still uses it is reported for operator review. Regions do not count: they are cleaned next.
  *  - Otherwise strips any placed `account-link` instance from every region's top-level block
  *    list (order and every other block preserved), hard-deletes the `block_types` row, and
  *    deletes its starter-provenance row.
@@ -81,14 +81,14 @@ final class RetireAccountLinkCommand extends BaseCommand
             db($context)->transaction(
                 function () use ($context, $label, &$skippedForUsage, &$removedInstances): void {
                     $usage = app($context, BlockUsageScanner::class)->usage(self::SLUG);
-                    $total = (int) ($usage['total'] ?? 0);
-                    if ($total > 0) {
+                    $inTheWay = self::notCleaned($usage);
+                    if ($inTheWay !== []) {
                         // Set BEFORE throwing: the catch below reads this flag to tell an
                         // expected fail-closed skip apart from a genuine bug.
                         $skippedForUsage = true;
                         throw new \RuntimeException(
-                            "[{$label}] account-link is still referenced by {$total} entry "
-                            . 'draft/publication(s) — operator review required'
+                            "[{$label}] account-link is still used by " . implode(', ', $inTheWay)
+                            . ' — operator review required'
                         );
                     }
 
@@ -139,5 +139,26 @@ final class RetireAccountLinkCommand extends BaseCommand
             . ($typeExisted ? 'deleted' : 'already absent') . '; provenance removed.'
         );
         return self::SUCCESS;
+    }
+
+    /**
+     * What uses the block and is not cleaned here. Not the usage's `total`, which has the regions in it.
+     *
+     * @param array{per_type: list<array{drafts: int, publications: int}>, layouts: int, saved_sections: int} $usage
+     * @return list<string> each with its number
+     */
+    private static function notCleaned(array $usage): array
+    {
+        $counts = array_filter([
+            'entry draft/publication(s)' => array_sum(array_column($usage['per_type'], 'drafts'))
+                + array_sum(array_column($usage['per_type'], 'publications')),
+            'layout(s)' => $usage['layouts'],
+            'saved section(s)' => $usage['saved_sections'],
+        ]);
+        return array_map(
+            static fn (string $what, int $count): string => "{$count} {$what}",
+            array_keys($counts),
+            $counts,
+        );
     }
 }
