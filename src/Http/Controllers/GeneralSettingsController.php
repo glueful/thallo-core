@@ -321,7 +321,7 @@ final class GeneralSettingsController
         };
         try {
             $isFenced = $this->paletteFence !== null && ($paletteKeys !== [] || $locale !== null);
-            $isFenced ? $this->paletteFence->within($first) : $first();
+            $isFenced ? $this->paletteFence->within($first, seesOthers: $lost !== []) : $first();
         } catch (LiveContentBusy) {
             $this->settings->clearStoreCache();
             return Response::error('Content is being published just now. Nothing was saved; try again.', 409);

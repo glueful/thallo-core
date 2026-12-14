@@ -97,9 +97,11 @@ final class PaletteFence
      *
      * @template T
      * @param callable(): T $work
+     * @param bool $seesOthers the work waits for other writers later on and has to see what they committed until
+     *        then: the transaction that is opened for it is READ COMMITTED, whatever the host's default is
      * @return T
      */
-    public function within(callable $work): mixed
+    public function within(callable $work, bool $seesOthers = false): mixed
     {
         if ($this->db->withinTransaction() && !$this->state->heldInThisTransaction()) {
             throw new \LogicException(
@@ -112,6 +114,13 @@ final class PaletteFence
             $this->state->lock();
             return $work();
         };
-        return $this->db->withinTransaction() ? $run() : $this->db->transaction($run);
+        if ($this->db->withinTransaction()) {
+            return $run();
+        }
+        return $this->db->transaction(function () use ($run, $seesOthers): mixed {
+            // Only before the first query, which is the one for the row.
+            !$seesOthers ?: $this->db->getPDO()->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+            return $run();
+        });
     }
 }

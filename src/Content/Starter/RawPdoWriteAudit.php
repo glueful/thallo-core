@@ -78,6 +78,8 @@ final class RawPdoWriteAudit implements StaticWriteAudit
         // The palette row's hold: getPDO() is an identity check only (is this still the connection the
         // row was taken on?); no statement runs through it, and the row is written through the builder.
         'core/src/Content/Palette/PaletteState.php',
+        // The palette fence: sets the isolation level of the transaction it opens, and touches no table.
+        'core/src/Content/Palette/PaletteFence.php',
         // The font library's blob lock: a row lock on the framework's (unowned) blobs table only.
         'core/src/Content/Fonts/FontLibrary.php',
         // Storefront-rendering slice 2, Tasks 8/10: PackSlugLifecycleAuthority/

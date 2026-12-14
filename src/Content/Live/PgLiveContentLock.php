@@ -23,8 +23,14 @@ final class PgLiveContentLock implements LiveContentLock
 {
     private const POLL_MS = 100;
 
+    /** What PostgreSQL says to another isolation level after the first query, or in a savepoint. */
+    private const TOO_LATE = '25001';
+
     /** How long files may take to change while everybody who publishes waits. */
     private const IDLE = '2min';
+
+    /** Each statement then sees what was committed before it, so the last look sees what was published in the wait. */
+    private const READ_COMMITTED = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED';
 
     public function __construct(private readonly Connection $db, private readonly float $waitSeconds = 10.0)
     {
@@ -41,6 +47,7 @@ final class PgLiveContentLock implements LiveContentLock
     public function whileNobodyWrites(callable $work): mixed
     {
         return $this->inTransaction(function () use ($work): mixed {
+            $this->readCommitted();
             if (!$this->isHeld('ExclusiveLock')) {
                 if ($this->isHeld('ShareLock')) {
                     // Two that each held it shared would wait for one another.
@@ -72,6 +79,7 @@ final class PgLiveContentLock implements LiveContentLock
             throw new LiveContentLost($e);
         }
         try {
+            $this->db->getPDO()->exec(self::READ_COMMITTED); // whatever the host's default is
             // It stands idle while the files are changed, for longer than the host may allow. Not for ever: if
             // this process hangs, nobody can publish. The second limit is new in PostgreSQL 17.
             $this->db->getPDO()->exec("SELECT set_config(name, CASE name WHEN 'transaction_timeout' THEN '0'"
@@ -108,6 +116,24 @@ final class PgLiveContentLock implements LiveContentLock
     private function inTransaction(callable $work): mixed
     {
         return $this->db->withinTransaction() ? $work() : $this->db->transaction($work);
+    }
+
+    /**
+     * Whatever the host's default is. A transaction that keeps the snapshot of its first query would not see what is
+     * published while it waits. Where it has made that query already, the level can no longer be changed. It is not
+     * asked for the level first: the answer would count as a query.
+     */
+    private function readCommitted(): void
+    {
+        try {
+            $this->db->getPDO()->exec(self::READ_COMMITTED); // changes nothing where it is that
+        } catch (\PDOException $e) {
+            throw $e->getCode() !== self::TOO_LATE ? $e : new \LogicException(
+                'This transaction has read something already and keeps to that, so it would not see what is published '
+                    . 'now. Begin it as READ COMMITTED.',
+                previous: $e,
+            );
+        }
     }
 
     /** Asks again and again: one that stood in line for it would hold up every writer behind it. */
