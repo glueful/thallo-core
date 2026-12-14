@@ -18,6 +18,8 @@ use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
+use Thallo\Tenancy\Enablement\EnablementStep;
+use Thallo\Tenancy\Enablement\TenancyEnablement;
 use Thallo\Tenancy\System\SystemFlags;
 
 use function base_path;
@@ -69,6 +71,10 @@ final class DoctorCommand extends BaseCommand
         $checks = $doctor->preflight();
         if ($reachability !== null) {
             $checks[] = $reachability;
+        }
+        $workspaces = $reachability?->status === Check::OK ? $this->workspacesCheck() : null;
+        if ($workspaces !== null) {
+            $checks[] = $workspaces;
         }
         $declarations = $this->capabilityDeclarationsCheck();
         if ($declarations !== null) {
@@ -140,6 +146,36 @@ final class DoctorCommand extends BaseCommand
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Turning workspaces on or off that has stopped halfway: content cannot be changed until it goes
+     * on. Null when nothing is under way, or when it cannot be read.
+     */
+    private function workspacesCheck(): ?Check
+    {
+        try {
+            if ($this->getService(SystemFlags::class)->get('tenancy.retrofit_active') !== '1') {
+                return null;
+            }
+            $status = $this->getService(TenancyEnablement::class)->status();
+        } catch (\Throwable) {
+            return null;
+        }
+        $readOnly = 'Content cannot be changed until this is finished. ';
+        if ($status->step === EnablementStep::FAILED) {
+            return Check::fail('workspaces', 'Turning workspaces on or off stopped: '
+                . ($status->failure ?? 'no reason was recorded') . ' ' . $readOnly
+                . 'Fix the cause, then run php glueful thallo:tenancy:enable --retry.');
+        }
+        if ($status->waitingFor !== []) {
+            return Check::fail('workspaces', 'Turning workspaces on cannot finish. ' . $readOnly
+                . implode(' ', array_column($status->waitingFor, 'message')));
+        }
+        $off = in_array($status->step, [EnablementStep::DISABLING, EnablementStep::DISABLED_WIDENED], true);
+
+        return Check::warn('workspaces', 'Turning workspaces ' . ($off ? 'off' : 'on') . ' is not finished. '
+            . $readOnly . 'Run php glueful thallo:tenancy:' . ($off ? 'disable' : 'enable') . '.');
     }
 
     private function badge(string $status): string

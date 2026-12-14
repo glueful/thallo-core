@@ -54,6 +54,9 @@ trait ContinuesActivations
         }
         if ($record->status === ActivationStatus::SUCCEEDED) {
             $this->success(self::summary($label, $record));
+            if (isset($record->result['notice'])) {
+                $this->warning((string) $record->result['notice']);
+            }
             return self::SUCCESS;
         }
         if (!$outcome->needsBoot) {

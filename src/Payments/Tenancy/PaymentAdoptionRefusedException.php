@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Payments\Tenancy;
 
+use Thallo\Tenancy\Adoption\AdoptionRefusedException;
+
 /**
  * The move was refused — nothing was written. The message names the rows (up to ten) and ends with
  * $recovery: what to do next depends on where the move ran, so the caller supplies it.
  */
-final class PaymentAdoptionRefusedException extends \RuntimeException
+final class PaymentAdoptionRefusedException extends AdoptionRefusedException
 {
     private const LISTED = 10;
 

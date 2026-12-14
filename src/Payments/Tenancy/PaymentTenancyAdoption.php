@@ -73,6 +73,29 @@ final class PaymentTenancyAdoption
         ));
     }
 
+    /**
+     * What {@see apply()} has still to do: how many rows have no workspace, and whether the database
+     * check or its flag is missing. Null when payments have no tables or are done.
+     *
+     * @return array{rows: int, unguarded: bool}|null
+     */
+    public function unfinished(): ?array
+    {
+        $tables = $this->tables();
+        $unguarded = array_diff($tables, $this->constrained());
+        if ($tables === [] || ($unguarded === [] && $this->flags->get(self::GUARDED_FLAG) === '1')) {
+            return null;
+        }
+        $rows = 0;
+        foreach ($unguarded as $table) {
+            $rows += (int) $this->fetchAll(
+                'SELECT count(*) AS n FROM ' . self::ident($table) . " WHERE tenant_uuid = ''",
+            )[0]['n'];
+        }
+
+        return ['rows' => $rows, 'unguarded' => $unguarded !== []];
+    }
+
     public function diagnose(string $tenantUuid): PaymentAdoptionReport
     {
         self::assertTenant($tenantUuid);
