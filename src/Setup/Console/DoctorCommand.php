@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Setup\Console;
 
+use Thallo\Contracts\Capability\CapabilityRegistry;
 use Thallo\Core\Setup\Doctor\Check;
 use Thallo\Core\Setup\Doctor\Doctor;
 use Thallo\Core\Setup\Doctor\UndrawnBlocksCheck;
@@ -37,7 +38,7 @@ final class DoctorCommand extends BaseCommand
             'strict',
             null,
             InputOption::VALUE_NONE,
-            'Treat warnings (e.g. absent security keys) as failures',
+            'Treat warnings (e.g. absent security keys) as failures, except undrawn-blocks, which is about content',
         );
     }
 
@@ -90,10 +91,9 @@ final class DoctorCommand extends BaseCommand
         $failed = false;
         foreach ($checks as $check) {
             $rows[] = [$this->badge($check->status), $check->name, $check->message];
-            // A FAIL always fails; under --strict a WARN (e.g. missing keys) fails too.
-            $failed = $failed
-                || $check->status === Check::FAIL
-                || ($strict && $check->status === Check::WARN);
+            // A FAIL always fails; under --strict a WARN (e.g. missing keys) fails too, unless it is about
+            // the content.
+            $failed = $failed || $check->fails($strict);
         }
         $this->table(['', 'Check', 'Detail'], $rows);
 
@@ -183,14 +183,16 @@ final class DoctorCommand extends BaseCommand
             . $readOnly . 'Run php glueful thallo:tenancy:' . ($off ? 'disable' : 'enable') . '.');
     }
 
-    /** Published blocks that the theme cannot show. Null before the migrations. */
+    /** Published blocks that the theme cannot show. Null before the migrations, and where Thallo renders no pages. */
     private function blocksCheck(): ?Check
     {
         try {
-            return $this->getService(UndrawnBlocksCheck::class)->run();
+            return $this->getService(CapabilityRegistry::class)->isEnabled('thallo.render')
+                ? $this->getService(UndrawnBlocksCheck::class)->run()
+                : null;
         } catch (\Throwable $e) {
             $isBeforeSetup = $e instanceof \PDOException && ($e->errorInfo[0] ?? null) === '42P01';
-            return $isBeforeSetup ? null : Check::warn(
+            return $isBeforeSetup ? null : Check::warnOfContent(
                 'undrawn-blocks',
                 'Could not look for published blocks the theme cannot show: ' . $e->getMessage(),
             );

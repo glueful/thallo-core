@@ -15,6 +15,7 @@ final class Check
         public readonly string $name,
         public readonly string $status,
         public readonly string $message,
+        private readonly bool $isAboutTheSite = true,
     ) {
     }
 
@@ -26,6 +27,22 @@ final class Check
     public static function warn(string $name, string $message): self
     {
         return new self($name, self::WARN, $message);
+    }
+
+    /**
+     * A warning about the content, which an editor can change at any time: it is shown, and fails no command, so
+     * that it never stops a deploy.
+     */
+    public static function warnOfContent(string $name, string $message): self
+    {
+        return new self($name, self::WARN, $message, false);
+    }
+
+    /** @param bool $strict whether a warning fails the command too */
+    public function fails(bool $strict): bool
+    {
+        return $this->status === self::FAIL
+            || ($strict && $this->status === self::WARN && $this->isAboutTheSite);
     }
 
     public static function fail(string $name, string $message): self

@@ -38,6 +38,12 @@ final class BlockPlaceSearch
     private const SOURCES = [PublishedEntriesSource::ID, EntryDraftsSource::ID, LayoutsSource::ID, RegionsSource::ID,
         SavedSectionsSource::ID];
 
+    /** Where visitors see the content, or will see it: of the drafts only those that are scheduled. */
+    public const SEEN = [PublishedEntriesSource::ID, LayoutsSource::ID, RegionsSource::ID, EntryDraftsSource::ID];
+
+    /** The type of whatever looks like a block, at any depth. */
+    private const TYPES = '$.** ? (exists(@.type) && exists(@.data)).type';
+
     /** From the start of a publish to its end a schedule is `processing`, and the draft not published yet. */
     private const PUBLISHES = " FROM entry_schedules s WHERE s.entry_uuid = d.entry_uuid AND s.locale = d.locale"
         . " AND s.action = 'publish' AND s.status IN ('pending', 'processing')";
@@ -98,6 +104,37 @@ final class BlockPlaceSearch
             $state,
             hrtime(true) + (int) ($seconds * 1e9),
         ));
+    }
+
+    /** The same through {@see SEEN} alone. What it finds belongs in no other search's state. */
+    public function goThroughSeen(SearchState $state, float $seconds): SearchState
+    {
+        return $state->complete ? $state : $this->withTheBlockTypesHere(fn (): SearchState => $this->step(
+            $state,
+            hrtime(true) + (int) ($seconds * 1e9),
+            true,
+        ));
+    }
+
+    /**
+     * The types of all that looks like a block in one of the {@see SEEN} sources, asked of the database at once.
+     * One that was deleted is among them, and maybe something that only looks like a block.
+     *
+     * @return list<string>
+     */
+    public function typesSeenIn(string $source): array
+    {
+        $content = match ($source) {
+            PublishedEntriesSource::ID => 'v.fields',
+            EntryDraftsSource::ID => 'd.fields',
+            LayoutsSource::ID => 'l.blocks',
+            RegionsSource::ID => 'r.blocks',
+        };
+        $rows = $this->from($source, $this->schemas(), true)
+            ?->selectRaw("jsonb_path_query({$content}::jsonb, ?::jsonpath) #>> '{}' AS slug", [self::TYPES])
+            ->distinct()
+            ->get() ?? [];
+        return array_map('strval', array_column($rows, 'slug'));
     }
 
     /**
@@ -172,20 +209,21 @@ final class BlockPlaceSearch
         });
     }
 
-    private function step(SearchState $state, int $until): SearchState
+    private function step(SearchState $state, int $until, bool $isSeenOnly = false): SearchState
     {
+        $sources = $isSeenOnly ? self::SEEN : self::SOURCES;
         $schemas = $this->schemas();
-        [$from, $after] = $state->at === '' ? [self::SOURCES[0], null] : explode(':', $state->at, 2);
+        [$from, $after] = $state->at === '' ? [$sources[0], null] : explode(':', $state->at, 2);
         $marks = $state->marks;
         $found = $state->places;
-        foreach (array_slice(self::SOURCES, (int) array_search($from, self::SOURCES, true)) as $source) {
+        foreach (array_slice($sources, (int) array_search($from, $sources, true)) as $source) {
             do {
-                $rows = $this->after($source, $schemas, $after);
+                $rows = $this->after($source, $schemas, $after, $isSeenOnly);
                 foreach ($rows as $row) {
                     $this->take($state->slugs, $source, $row, $schemas, $marks, $found);
                     $after = (string) $row['position'];
                     if (hrtime(true) >= $until) {
-                        $progress = max($state->progress, $this->progress(count($marks), $schemas));
+                        $progress = max($state->progress, $this->progress(count($marks), $schemas, $isSeenOnly));
                         return new SearchState(
                             $state->slugs,
                             $marks,
@@ -204,11 +242,11 @@ final class BlockPlaceSearch
     }
 
     /** @param array<string,ContentTypeSchema> $schemas */
-    private function progress(int $read, array $schemas): int
+    private function progress(int $read, array $schemas, bool $isSeenOnly): int
     {
         $all = 0;
-        foreach (self::SOURCES as $source) {
-            $all += $this->from($source, $schemas)?->count() ?? 0;
+        foreach ($isSeenOnly ? self::SEEN : self::SOURCES as $source) {
+            $all += $this->from($source, $schemas, $isSeenOnly)?->count() ?? 0;
         }
         return min(99, intdiv(100 * $read, max(1, $all)));
     }
@@ -266,10 +304,10 @@ final class BlockPlaceSearch
      * @param ?string $after the last one's position; null = from the first
      * @return list<array<string,mixed>>
      */
-    private function after(string $source, array $schemas, ?string $after): array
+    private function after(string $source, array $schemas, ?string $after, bool $isSeenOnly): array
     {
         $key = self::COLUMNS[$source][0];
-        $documents = $this->documents($source, $schemas);
+        $documents = $this->documents($source, $schemas, $isSeenOnly);
         if ($after !== null) {
             $documents?->where($key, '>', $after);
         }
@@ -298,10 +336,10 @@ final class BlockPlaceSearch
     }
 
     /** @param array<string,ContentTypeSchema> $schemas */
-    private function documents(string $source, array $schemas): ?QueryBuilder
+    private function documents(string $source, array $schemas, bool $isSeenOnly = false): ?QueryBuilder
     {
         [$key, $name, $mark, $rest] = self::COLUMNS[$source];
-        return $this->from($source, $schemas)
+        return $this->from($source, $schemas, $isSeenOnly)
             ?->selectRaw("{$key} AS position, {$name} AS name, {$mark} AS mark, {$rest}");
     }
 
@@ -310,11 +348,12 @@ final class BlockPlaceSearch
      * belongs to the same entry.
      *
      * @param array<string,ContentTypeSchema> $schemas
+     * @param bool $isSeenOnly leaves out the drafts that are not scheduled
      * @return ?QueryBuilder null where no content type has blocks
      */
-    private function from(string $source, array $schemas): ?QueryBuilder
+    private function from(string $source, array $schemas, bool $isSeenOnly = false): ?QueryBuilder
     {
-        return match ($source) {
+        $documents = match ($source) {
             LayoutsSource::ID => $this->db->table('layouts as l')->whereNotNull('l.blocks'),
             RegionsSource::ID => $this->db->table('regions as r'),
             SavedSectionsSource::ID => $this->db->table('saved_sections as x'),
@@ -326,6 +365,9 @@ final class BlockPlaceSearch
                 ->whereIn('e.content_type_uuid', array_map('strval', array_keys($schemas)))
                 ->where('e.status', '!=', 'deleted'),
         };
+        return $isSeenOnly && $source === EntryDraftsSource::ID
+            ? $documents?->whereRaw('EXISTS (SELECT 1' . self::PUBLISHES . ')')
+            : $documents;
     }
 
     /** @return array<string,ContentTypeSchema> content type uuid => schema, of those with blocks */

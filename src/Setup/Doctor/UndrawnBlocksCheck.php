@@ -5,33 +5,26 @@ declare(strict_types=1);
 namespace Thallo\Core\Setup\Doctor;
 
 use Glueful\Database\Connection;
-use Glueful\Database\QueryBuilder;
 use Thallo\Contracts\Themes\UndrawnBlocks;
 use Thallo\Contracts\Themes\WorkspaceOutOfReach;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\Loss\BlockPlaceSearch;
 use Thallo\Core\Content\Blocks\Loss\LossWorkspaces;
 use Thallo\Core\Content\Blocks\Loss\SearchState;
-use Thallo\Core\Content\Blocks\Sources\LayoutsSource;
-use Thallo\Core\Content\Blocks\Sources\PublishedEntriesSource;
-use Thallo\Core\Content\Blocks\Sources\RegionsSource;
 
 /**
- * Published blocks that the theme has no template for: pages, layouts, the header and the footer hold them, and
- * visitors get nothing in their place. A choice of theme asks before it comes to that; a template deleted in the
- * Theme editor, an extension switched off and a RENDER_THEME that changed do not.
+ * Blocks that visitors should see and the theme has no template for: pages, scheduled drafts, layouts, the header and
+ * the footer hold them, and visitors get nothing in their place. A choice of theme asks before it comes to that; a
+ * template deleted in the Theme editor, an extension switched off and a RENDER_THEME that changed do not.
  *
  * A block type that was deleted can still be in the content. So the database is asked first which blocks there are,
  * and only where the theme cannot show one of them is the content searched.
+ *
+ * It is about content, so it never fails the command ({@see Check::warnOfContent()}).
  */
 final class UndrawnBlocksCheck
 {
     private const NAME = 'undrawn-blocks';
-
-    private const PUBLISHED = [PublishedEntriesSource::ID, LayoutsSource::ID, RegionsSource::ID];
-
-    /** The type of whatever looks like a block, at any depth. */
-    private const TYPES = '$.** ? (exists(@.type) && exists(@.data)).type';
 
     public function __construct(
         private readonly Connection $db,
@@ -46,111 +39,144 @@ final class UndrawnBlocksCheck
     public function run(float $seconds = 10.0): Check
     {
         $until = microtime(true) + $seconds;
-        $found = $skipped = [];
+        $found = $maybe = $unread = $inactive = $late = [];
         $isAll = true;
-        $total = 0;
         $hasLooked = false;
         foreach ($this->undrawn->workspaces() as ['uuid' => $uuid, 'name' => $name, 'active' => $isActive]) {
             if (!$isActive) {
-                $skipped[] = $name; // its content cannot be read
+                $inactive[] = $name; // its content cannot be read
                 continue;
             }
             if ($hasLooked && microtime(true) >= $until) {
-                $isAll = false;
+                $late[] = $name;
                 continue;
             }
             try {
-                $looked = $this->workspaces->in($uuid, fn (): array => $this->look($uuid, $until));
+                $looked = $this->workspaces->in($uuid, fn (): ?array => $this->look($uuid, $until));
             } catch (WorkspaceOutOfReach) {
-                $skipped[] = $name;
+                $inactive[] = $name;
                 continue;
             }
-            [$places, $labels, $isComplete] = $looked;
             $hasLooked = true;
-            $isAll = $isAll && $isComplete;
-            $total += $places;
-            if ($places > 0) {
-                $found[] = ($uuid === '' ? '' : "{$name}: ") . $places . ($places === 1 ? ' place (' : ' places (')
-                    . implode(', ', $labels) . ')';
+            if ($looked === null) {
+                $unread[] = $uuid === '' ? 'this site' : $name;
+                continue;
+            }
+            $of = $uuid === '' ? '' : "{$name}: ";
+            $isAll = $isAll && $looked['isAll'];
+            if ($looked['places'] !== '') {
+                $found[] = $of . $looked['places'];
+            }
+            if ($looked['maybe'] !== []) {
+                $maybe[] = $of . implode(', ', $looked['maybe']);
             }
         }
-        $notes = ($isAll ? '' : sprintf(' There may be more: not all content was looked at in %g seconds.', $seconds))
-            . ($skipped === [] ? '' : ' Not looked at, because suspended or in the trash: '
-                . implode(', ', $skipped) . '.');
-        if ($total === 0) {
-            return Check::ok(self::NAME, $isAll
-                ? 'The theme shows every published block.' . $notes
-                : 'No published block was found that the theme cannot show.' . $notes);
+
+        $notes = [];
+        if ($found !== []) {
+            $notes[] = 'Published blocks the theme cannot show: ' . implode('; ', $found) . '.';
         }
-        return Check::warn(self::NAME, 'Published blocks the theme cannot show: ' . implode('; ', $found) . '.'
-            . $notes . ' Visitors see nothing in their place. Switch the extension that has them on again, put back a'
-            . ' template deleted in the Theme editor, or choose a theme that shows them. In the editor each is a'
-            . ' labelled box, to change or delete it by.');
+        if ($maybe !== []) {
+            $notes[] = 'Blocks the theme cannot show that may be in published content: ' . implode('; ', $maybe) . '.';
+        }
+        if ($unread !== []) {
+            $notes[] = 'The doctor could not tell which blocks the theme shows, because the theme cannot be read: '
+                . implode(', ', $unread) . '.';
+        }
+        $isWarning = $notes !== [];
+        if (!$isWarning) {
+            $notes[] = $isAll && $late === []
+                ? 'The theme shows every published block.'
+                : 'No published block was found that the theme cannot show.';
+        }
+        if (!$isAll || $late !== []) {
+            $notes[] = sprintf('There may be more: not all content was looked at in %g seconds.', $seconds)
+                . ($late === [] ? '' : ' Not reached: ' . implode(', ', $late) . '.');
+        }
+        if ($inactive !== []) {
+            $notes[] = 'Not looked at, because suspended or in the trash: ' . implode(', ', $inactive) . '.';
+        }
+        if ($found !== [] || $maybe !== []) {
+            $notes[] = 'Visitors see nothing in their place. Switch the extension that has them on again, put back a'
+                . ' template deleted in the Theme editor, or choose a theme that shows them. In the editor each is a'
+                . ' labelled box.';
+        }
+        if (!$isWarning) {
+            return Check::ok(self::NAME, implode(' ', $notes));
+        }
+        $notes[] = 'This is about content and never fails the command, not even with --strict.';
+        return Check::warnOfContent(self::NAME, implode(' ', $notes));
     }
 
-    /** @return array{int, list<string>, bool} how many places, the labels of the blocks, and whether that is all */
-    private function look(string $workspace, float $until): array
+    /**
+     * @return ?array{places: string, maybe: list<string>, isAll: bool} how many places and the blocks in them, ''
+     *         for none; the blocks that the database says are there, where the time ended before their place was
+     *         found; and whether that is all. Null where it cannot be told what the theme shows
+     */
+    private function look(string $workspace, float $until): ?array
     {
         $labels = array_column($this->blockTypes->all(), 'label', 'slug');
-        // Half of the time at most: without an answer the block types there are can still be searched for.
-        $there = $this->published(($until - microtime(true)) / 2);
-        $slugs = $this->undrawn->among($workspace, $there ?? array_map('strval', array_keys($labels)));
-        if ($slugs === []) {
-            return [0, [], $there !== null];
+        // Half of the time at most: what it does not tell by then can still be searched for, of the types there are.
+        [$there, $isToldAll] = $this->typesThere(($until - microtime(true)) / 2);
+        $undrawn = $this->undrawn->among($workspace, $isToldAll
+            ? $there
+            : array_values(array_unique([...$there, ...array_map('strval', array_keys($labels))])));
+        if ($undrawn === null) {
+            return null;
         }
-        $state = $this->places->go(SearchState::for($slugs), max(0.0, $until - microtime(true)));
-        $places = array_filter(
-            $state->places,
-            static fn (array $place): bool => in_array($place['source'], self::PUBLISHED, true),
-        );
+        if ($undrawn === []) {
+            return ['places' => '', 'maybe' => [], 'isAll' => $isToldAll];
+        }
+        $state = $this->places->goThroughSeen(SearchState::for($undrawn), max(0.0, $until - microtime(true)));
+        $count = count($state->places);
+        $blocks = array_values(array_unique(array_merge(...array_values(array_column($state->places, 'blocks')))));
+        $scheduled = count(array_filter(array_column($state->places, 'scheduled_for')));
+        return [
+            'places' => $count === 0 ? '' : $count . ($count === 1 ? ' place (' : ' places (')
+                . implode(', ', self::named($blocks, $labels)) . ')'
+                . ($scheduled === 0 ? '' : ", {$scheduled} of them " . ($scheduled === 1
+                    ? 'a scheduled draft'
+                    : 'scheduled drafts')),
+            'maybe' => $state->complete
+                ? []
+                : self::named(array_diff(array_intersect($undrawn, $there), $blocks), $labels),
+            'isAll' => $isToldAll && $state->complete,
+        ];
+    }
+
+    /**
+     * @param array<string> $slugs
+     * @param array<string,mixed> $labels of the block types there are
+     * @return list<string> sorted, those whose type is gone at the end
+     */
+    private static function named(array $slugs, array $labels): array
+    {
         $known = $gone = [];
-        foreach (array_unique(array_merge(...array_values(array_column($places, 'blocks')))) as $slug) {
+        foreach ($slugs as $slug) {
             isset($labels[$slug]) ? $known[] = (string) $labels[$slug] : $gone[] = "{$slug} (deleted block type)";
         }
         sort($known);
         sort($gone);
-        return [count($places), [...$known, ...$gone], $there !== null && $state->complete];
+        return [...$known, ...$gone];
     }
 
-    /** @return list<string>|null the blocks in published content, and maybe what only looks like one; null = too slow */
-    private function published(float $seconds): ?array
+    /** @return array{list<string>, bool} the blocks in what visitors see, and whether the time was enough for all */
+    private function typesThere(float $seconds): array
     {
         $until = microtime(true) + $seconds;
+        $slugs = [];
         try {
-            return $this->db->transaction(function () use ($until): array {
-                $slugs = [];
-                foreach ($this->documents() as [$query, $column]) {
+            $this->db->transaction(function () use ($until, &$slugs): void {
+                foreach (BlockPlaceSearch::SEEN as $source) {
                     $left = max(1, (int) (($until - microtime(true)) * 1000));
                     $this->db->getPDO()->exec("SET LOCAL statement_timeout = {$left}");
-                    $slugs = [...$slugs, ...self::types($query, $column)];
+                    $slugs = [...$slugs, ...$this->places->typesSeenIn($source)];
                 }
-                return array_values(array_unique($slugs));
             });
+            $isAll = true;
         } catch (\PDOException $e) {
-            return ($e->errorInfo[0] ?? null) === '57014' ? null : throw $e;
+            $isAll = ($e->errorInfo[0] ?? null) === '57014' ? false : throw $e;
         }
-    }
-
-    /** @return list<array{QueryBuilder, string}> with the column the blocks are in */
-    private function documents(): array
-    {
-        return [
-            [$this->db->table('entry_publications as p')
-                ->join('entries as e', 'e.uuid', '=', 'p.entry_uuid')
-                ->join('entry_versions as v', 'v.uuid', '=', 'p.version_uuid')
-                ->where('e.status', '!=', 'deleted'), 'v.fields'],
-            [$this->db->table('layouts as l')->whereNotNull('l.blocks'), 'l.blocks'],
-            [$this->db->table('regions as r'), 'r.blocks'],
-        ];
-    }
-
-    /** @return list<string> */
-    private static function types(QueryBuilder $documents, string $column): array
-    {
-        $rows = $documents
-            ->selectRaw("jsonb_path_query({$column}::jsonb, ?::jsonpath) #>> '{}' AS slug", [self::TYPES])
-            ->distinct()
-            ->get();
-        return array_map('strval', array_column($rows, 'slug'));
+        return [array_values(array_unique($slugs)), $isAll];
     }
 }
