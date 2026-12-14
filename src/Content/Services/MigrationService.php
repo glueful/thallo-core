@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Services;
 
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Core\Content\Jobs\RunBackfillJob;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Repositories\ContentTypeRepository;
 use Thallo\Core\Content\Repositories\MigrationRepository;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
@@ -27,6 +29,8 @@ final class MigrationService
         /** Type layouts (spec §5.7): the type's lock, and the layouts that follow its fields. */
         private readonly ?\Thallo\Core\Content\Layouts\LayoutWriteLock $layoutLock = null,
         private readonly ?\Thallo\Core\Content\Layouts\LayoutBindings $layoutBindings = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -43,7 +47,10 @@ final class MigrationService
         // migration is deleting, and the layouts' rewrite commits with the flip or not at all.
         $slug = (string) $type['slug'];
         $run = fn (): string => $this->migrateLocked($contentTypeUuid, $rawOps, $actor, $slug);
-        return $this->layoutLock !== null ? $this->layoutLock->withinType($slug, $run) : $run();
+        return LiveWrite::under(
+            $this->live,
+            fn (): string => $this->layoutLock !== null ? $this->layoutLock->withinType($slug, $run) : $run(),
+        );
     }
 
     /** @param list<array<string,mixed>> $rawOps */

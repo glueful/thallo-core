@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks\Sources;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 
 /**
  * Entry drafts of every non-deleted entry whose type carries blocks; persisted by lock version.
@@ -20,6 +22,8 @@ final class EntryDraftsSource implements BlockDocumentSource
         private readonly Connection $db,
         private readonly BlockContentTypes $types,
         private readonly bool $trashed = false,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -54,7 +58,7 @@ final class EntryDraftsSource implements BlockDocumentSource
     public function persist(DocumentRef $ref, array $fields, ?string $actor = null): bool
     {
         $expected = (int) $ref->revision;
-        $affected = $this->db->table('entry_drafts')
+        $affected = LiveWrite::under($this->live, fn (): int => $this->db->table('entry_drafts')
             ->where('entry_uuid', '=', $ref->sourceId)
             ->where('locale', '=', (string) $ref->locale)
             ->where('lock_version', '=', $expected)
@@ -62,7 +66,7 @@ final class EntryDraftsSource implements BlockDocumentSource
                 'fields' => json_encode($fields, JSON_THROW_ON_ERROR),
                 'lock_version' => $expected + 1,
                 'updated_at' => gmdate('Y-m-d H:i:s'),
-            ]);
+            ]));
         return $affected >= 1;
     }
 }

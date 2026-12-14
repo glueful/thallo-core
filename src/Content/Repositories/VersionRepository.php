@@ -6,11 +6,16 @@ namespace Thallo\Core\Content\Repositories;
 
 use Glueful\Database\Connection;
 use Glueful\Helpers\Utils;
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 
 final class VersionRepository
 {
-    public function __construct(private readonly Connection $db)
-    {
+    public function __construct(
+        private readonly Connection $db,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
+    ) {
     }
 
     public function nextVersionNumber(string $entryUuid, string $locale): int
@@ -59,6 +64,11 @@ final class VersionRepository
 
     public function pin(string $entryUuid, string $locale, string $versionUuid, ?string $actor): void
     {
+        LiveWrite::under($this->live, fn () => $this->store($entryUuid, $locale, $versionUuid, $actor));
+    }
+
+    private function store(string $entryUuid, string $locale, string $versionUuid, ?string $actor): void
+    {
         $existing = $this->db->table('entry_publications')
             ->where('entry_uuid', '=', $entryUuid)->where('locale', '=', $locale)->first();
         $data = [
@@ -84,15 +94,15 @@ final class VersionRepository
      */
     public function repoint(string $entryUuid, string $locale, string $versionUuid): bool
     {
-        return $this->db->table('entry_publications')
+        return LiveWrite::under($this->live, fn (): bool => $this->db->table('entry_publications')
             ->where('entry_uuid', '=', $entryUuid)->where('locale', '=', $locale)
-            ->update(['version_uuid' => $versionUuid]) > 0;
+            ->update(['version_uuid' => $versionUuid]) > 0);
     }
 
     public function unpin(string $entryUuid, string $locale): void
     {
-        $this->db->table('entry_publications')
-            ->where('entry_uuid', '=', $entryUuid)->where('locale', '=', $locale)->delete();
+        LiveWrite::under($this->live, fn () => $this->db->table('entry_publications')
+            ->where('entry_uuid', '=', $entryUuid)->where('locale', '=', $locale)->delete());
     }
 
     /** @return array<string,mixed>|null */

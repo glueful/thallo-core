@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Blocks\Migration;
 
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\Sources\BlockDocumentSource;
 use Thallo\Core\Content\Blocks\Sources\BlockDocumentSources;
@@ -13,6 +14,7 @@ use Thallo\Core\Content\Blocks\Sources\PublishedEntriesSource;
 use Thallo\Core\Content\Blocks\Sources\RegionsSource;
 use Thallo\Core\Content\Blocks\Sources\LayoutsSource;
 use Thallo\Core\Content\Blocks\Sources\SavedSectionsSource;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Schema\Migration\MigrationOpSet;
 use Glueful\Cache\CacheStore;
 use Glueful\Database\Connection;
@@ -40,6 +42,8 @@ final class BlockBackfillRunner
         private readonly ContainerInterface $container,
         private BlockDocumentSources $sources,
         private readonly ?WriteBarrier $barrier = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -131,7 +135,8 @@ final class BlockBackfillRunner
             if (!$changed) {
                 return;
             }
-            if (!$source->persist($ref, $migrated, $actor)) {
+            $persist = fn (): bool => $source->persist($ref, $migrated, $actor);
+            if (!LiveWrite::under($this->live, $persist)) {
                 $this->migrations->recordFailure(
                     $migrationUuid,
                     $entry,

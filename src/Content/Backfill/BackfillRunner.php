@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Backfill;
 
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Core\Content\Indexing\FilterIndexJobDispatcher;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Repositories\ContentTypeRepository;
 use Thallo\Core\Content\Repositories\MigrationRepository;
 use Thallo\Core\Content\Repositories\ReferenceProjectionRepository;
@@ -27,6 +29,8 @@ final class BackfillRunner
         private readonly FilterIndexJobDispatcher $filterIndexes,
         private readonly ContainerInterface $container,
         private readonly ?WriteBarrier $barrier = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -86,7 +90,7 @@ final class BackfillRunner
             // second pass from re-applying the op-set. Bumping lock_version means an editor still
             // holding the pre-migration draft gets a 409 on their next save and re-syncs — the
             // correct optimistic-lock behaviour, not a lost update.
-            $affected = $this->db->table('entry_drafts')
+            $affected = LiveWrite::under($this->live, fn (): int => $this->db->table('entry_drafts')
                 ->where('entry_uuid', '=', $entry)
                 ->where('locale', '=', $locale)
                 ->where('lock_version', '=', $expectedLock)
@@ -96,7 +100,7 @@ final class BackfillRunner
                     'schema_version' => $toVersion,
                     'lock_version' => $expectedLock + 1,
                     'updated_at' => date('Y-m-d H:i:s'),
-                ]);
+                ]));
             if ($affected < 1) {
                 // The draft changed under us (editor save) or was already migrated. Do NOT clobber
                 // the newer content. If it still sits below the target it's genuinely remaining —
@@ -148,7 +152,7 @@ final class BackfillRunner
             $pinnedVersionUuid = (string) $item['version_uuid'];
 
             $skipped = false;
-            $this->db->transaction(function () use (
+            $rewrite = function () use (
                 $entry,
                 $locale,
                 $migrated,
@@ -158,7 +162,7 @@ final class BackfillRunner
                 $pinnedVersionUuid,
                 &$skipped,
             ): void {
-                // Acquire the per-(entry,locale) advisory lock FIRST (same lock PublishService takes),
+                // Acquire the per-(entry,locale) advisory lock before any read (the lock PublishService takes),
                 // then re-read the pin under it. If a concurrent publish/unpublish moved the pin after
                 // publishedItems() read it, re-pinning a migrated copy of the now-stale version would
                 // revert that publish — so skip instead. The reserved number is simply not used.
@@ -173,7 +177,8 @@ final class BackfillRunner
                 // entry keeps its publication date and publisher.
                 $this->versions->repoint($entry, $locale, $newUuid);
                 $this->references->rebuildForEntry($entry, $schema, $migrated, $locale);
-            });
+            };
+            $this->db->transaction(fn () => LiveWrite::under($this->live, $rewrite));
 
             if ($skipped) {
                 // Not counted as done; the end-of-run recount decides completion. The concurrently

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\ImportExport;
 
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Palette\ColorTokenWalker;
 use Thallo\Core\Content\Palette\Normalized;
 use Thallo\Core\Content\Palette\PaletteFence;
@@ -56,6 +58,8 @@ final class ContentImporter implements ImporterInterface, RetryableAdapterInterf
         private readonly ?PaletteNormalizer $normalizer = null,
         private readonly ?VersionRepository $versions = null,
         private readonly ?ReferenceProjectionRepository $references = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -267,7 +271,7 @@ final class ContentImporter implements ImporterInterface, RetryableAdapterInterf
                 }
                 // A running replacement maps the version's colours: append the normalised version and
                 // pin that, never the old one.
-                $this->db->transaction(function () use ($entry, $locale, $doc, $version, $schema): void {
+                $append = function () use ($entry, $locale, $doc, $version, $schema): void {
                     $number = $this->versions?->reserveNextVersionNumber($entry, $locale) ?? 0;
                     $uuid = (string) $this->versions?->appendVersion(
                         $entry,
@@ -281,7 +285,8 @@ final class ContentImporter implements ImporterInterface, RetryableAdapterInterf
                     if ($schema !== null) {
                         $this->references?->rebuildForEntry($entry, $schema, $doc, $locale);
                     }
-                });
+                };
+                $this->db->transaction(fn () => LiveWrite::under($this->live, $append));
             },
         );
     }
@@ -299,9 +304,17 @@ final class ContentImporter implements ImporterInterface, RetryableAdapterInterf
     }
 
     /**
+     * Every kind of record takes the lock on live content: one of an entry can also take it out of the trash.
+     *
      * @param array<string,mixed> $data
      */
     private function upsert(string $kind, array $data): void
+    {
+        LiveWrite::under($this->live, fn () => $this->store($kind, $data));
+    }
+
+    /** @param array<string,mixed> $data */
+    private function store(string $kind, array $data): void
     {
         $spec = self::KINDS[$kind];
         $table = $spec['table'];

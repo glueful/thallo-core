@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Layouts;
 
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Palette\ColorTokenWalker;
 use Thallo\Core\Content\Palette\PaletteFence;
 use Thallo\Core\Content\Palette\PaletteNormalizer;
@@ -36,6 +38,8 @@ final class LayoutSaver
         private readonly ?PaletteFence $fence = null,
         private readonly ?PaletteState $state = null,
         private readonly ?PaletteNormalizer $normalizer = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -164,7 +168,8 @@ final class LayoutSaver
     }
 
     /**
-     * The layout locks, under the palette row when fenced (docs/internal/palette-lock-order.md).
+     * The lock on live content and the layout's, under the palette row when fenced
+     * (docs/internal/palette-lock-order.md).
      *
      * @template T
      * @param callable(): T $fn
@@ -185,7 +190,10 @@ final class LayoutSaver
     {
         $inner = fn (): mixed => $this->lock->within($surface, $target, $fn);
         $type = self::typeOf($surface, $target);
-        return $type !== null ? $this->lock->withinType($type, $inner) : $inner();
+        return LiveWrite::under(
+            $this->live,
+            fn (): mixed => $type !== null ? $this->lock->withinType($type, $inner) : $inner(),
+        );
     }
 
     /**

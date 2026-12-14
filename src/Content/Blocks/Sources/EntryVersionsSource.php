@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks\Sources;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 
 /**
  * Every retained entry version of every non-deleted entry whose type carries blocks — the
@@ -18,6 +20,8 @@ final class EntryVersionsSource implements BlockDocumentSource
     public function __construct(
         private readonly Connection $db,
         private readonly BlockContentTypes $types,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -59,13 +63,13 @@ final class EntryVersionsSource implements BlockDocumentSource
     {
         // Conditional on the lock version each() handed out (spec §4.5).
         $expected = (int) $ref->revision;
-        $affected = $this->db->table('entry_versions')
+        $affected = LiveWrite::under($this->live, fn (): int => $this->db->table('entry_versions')
             ->where('uuid', '=', $ref->sourceId)
             ->where('lock_version', '=', $expected)
             ->update([
                 'fields' => json_encode($fields, JSON_THROW_ON_ERROR),
                 'lock_version' => $expected + 1,
-            ]);
+            ]));
         return $affected >= 1;
     }
 }

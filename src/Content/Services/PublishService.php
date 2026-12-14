@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Services;
 
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Palette\ColorTokenWalker;
 use Thallo\Core\Content\Palette\Normalized;
 use Thallo\Core\Content\Palette\PaletteFence;
@@ -45,6 +47,8 @@ final class PublishService
         /** The palette fence (custom palette spec §4.3); null = unfenced (tests, minimal wiring). */
         private readonly ?PaletteFence $fence = null,
         private readonly ?PaletteNormalizer $normalizer = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -129,27 +133,33 @@ final class PublishService
             $clean = $this->validator->validate($schema, $fields, true);
 
             $version = 0;
-            $versionUuid = db($this->context)->transaction(
-                function () use ($entryUuid, $locale, $clean, $storeVersion, $actor, $schema, &$version): string {
-                    $version = $this->versions->reserveNextVersionNumber($entryUuid, $locale);
-                    $versionUuid = $this->versions->appendVersion(
-                        $entryUuid,
-                        $locale,
-                        $version,
-                        $clean,
-                        $storeVersion,
-                        $actor,
-                    );
-                    $this->versions->pin($entryUuid, $locale, $versionUuid, $actor);
-                    $this->references->rebuildForEntry($entryUuid, $schema, $clean, $locale);
-                    // A publish is the draft's new baseline: its restore basis goes (custom palette §4.5).
-                    db($this->context)->table('entry_drafts')
-                        ->where('entry_uuid', '=', $entryUuid)->where('locale', '=', $locale)
-                        ->update(['restore_basis' => null]);
-                    return $versionUuid;
-                }
-            );
-            return $versionUuid;
+            $append = function () use (
+                $entryUuid,
+                $locale,
+                $clean,
+                $storeVersion,
+                $actor,
+                $schema,
+                &$version,
+            ): string {
+                $version = $this->versions->reserveNextVersionNumber($entryUuid, $locale);
+                $versionUuid = $this->versions->appendVersion(
+                    $entryUuid,
+                    $locale,
+                    $version,
+                    $clean,
+                    $storeVersion,
+                    $actor,
+                );
+                $this->versions->pin($entryUuid, $locale, $versionUuid, $actor);
+                $this->references->rebuildForEntry($entryUuid, $schema, $clean, $locale);
+                // A publish is the draft's new baseline: its restore basis goes (custom palette §4.5).
+                db($this->context)->table('entry_drafts')
+                    ->where('entry_uuid', '=', $entryUuid)->where('locale', '=', $locale)
+                    ->update(['restore_basis' => null]);
+                return $versionUuid;
+            };
+            return $this->write($append);
         };
         $version = 0;
         if ($this->fence === null || $this->normalizer === null) {
@@ -190,7 +200,7 @@ final class PublishService
     public function unpublish(string $entryUuid, string $locale): void
     {
         $entry = $this->entries->findEntry($entryUuid);
-        db($this->context)->transaction(function () use ($entryUuid, $locale): void {
+        $this->write(function () use ($entryUuid, $locale): void {
             $this->versions->unpin($entryUuid, $locale);
             $this->references->clearForEntryLocale($entryUuid, $locale);
         });
@@ -320,7 +330,7 @@ final class PublishService
             }
         };
         if ($this->fence === null || $this->normalizer === null || $schema === null) {
-            db($this->context)->transaction(fn () => $repin($restored));
+            $this->write(fn () => $repin($restored));
         } else {
             $this->fence->write(
                 fn (PaletteSnapshot $s): Normalized => $this->normalizer->normalize(
@@ -330,7 +340,7 @@ final class PublishService
                     $this->normalizer->basisOf(ColorTokenWalker::KIND_ENTRY, $schema, $restored),
                     $schema,
                 ),
-                fn (array $doc) => db($this->context)->transaction(fn () => $repin($doc)),
+                fn (array $doc) => $this->write(fn () => $repin($doc)),
             );
         }
         // Re-publishing a prior version is a publish for downstream consumers (V1_DESIGN §5).
@@ -344,5 +354,11 @@ final class PublishService
         ));
 
         return ['version_uuid' => $pinnedUuid, 'version' => $pinnedNumber];
+    }
+
+    /** In a transaction, with the lock on live content taken first (docs/internal/palette-lock-order.md). */
+    private function write(callable $write): mixed
+    {
+        return db($this->context)->transaction(fn (): mixed => LiveWrite::under($this->live, $write));
     }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Repositories;
 
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Palette\ColorTokenWalker;
 use Thallo\Core\Content\Palette\Normalized;
 use Thallo\Core\Content\Palette\PaletteOutcome;
@@ -39,10 +41,15 @@ final class EntryRepository
         /** The palette fence (custom palette spec §4.3); null = unfenced (tests, minimal wiring). */
         private readonly ?PaletteFence $fence = null,
         private readonly ?PaletteNormalizer $normalizer = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
-    /** Create entry identity + an empty draft for the locale. Returns entry uuid. */
+    /**
+     * Create entry identity + an empty draft for the locale. Returns entry uuid. Without the lock on live
+     * content: nobody can publish or schedule an entry that is not committed yet.
+     */
     public function createEntry(string $contentTypeUuid, string $locale, int $schemaVersion, ?string $actor): string
     {
         $uuid = Utils::generateNanoID(12);
@@ -212,7 +219,7 @@ final class EntryRepository
         $oldAssets = $this->assetTargets($entryUuid, $oldFields);
         $changed = $oldFields != $fields;
 
-        db($this->context)->transaction(function () use (
+        $store = function () use (
             $entryUuid,
             $locale,
             $fields,
@@ -251,7 +258,9 @@ final class EntryRepository
 
             // Reference projection is a published-content index. Draft saves deliberately
             // do not update it; publish rebuilds it from the immutable version snapshot.
-        });
+        };
+        // Taken for a draft without a schedule too: it may be getting one at this very moment.
+        db($this->context)->transaction(fn () => LiveWrite::under($this->live, $store));
 
         // Reached only if the CAS succeeded (a stale save throws inside the transaction
         // above and never gets here, so no event fires on the 409 path). Emit the primary
@@ -416,7 +425,7 @@ final class EntryRepository
         };
 
         $write = function (array $fields) use ($entryUuid, $locale, $schemaVersion, $actor): void {
-            $this->db->transaction(function () use ($entryUuid, $locale, $fields, $schemaVersion, $actor): void {
+            $store = function () use ($entryUuid, $locale, $fields, $schemaVersion, $actor): void {
                 $data = [
                     'entry_uuid' => $entryUuid,
                     'locale' => $locale,
@@ -442,7 +451,8 @@ final class EntryRepository
                 if ($affected < 1) {
                     throw new OptimisticLockException();
                 }
-            });
+            };
+            $this->db->transaction(fn () => LiveWrite::under($this->live, $store));
         };
 
         if ($this->fence === null || $this->normalizer === null) {
@@ -732,9 +742,11 @@ final class EntryRepository
         $entry = $this->findEntry($uuid);
         $assets = $this->draftAssetTargetsForEntry($uuid);
 
-        $this->db->table('entries')->where('uuid', '=', $uuid)
-            ->update(['status' => 'deleted', 'updated_at' => $this->now()]);
-        (new ReferenceProjectionRepository($this->db))->clearForEntry($uuid);
+        LiveWrite::under($this->live, function () use ($uuid): void {
+            $this->db->table('entries')->where('uuid', '=', $uuid)
+                ->update(['status' => 'deleted', 'updated_at' => $this->now()]);
+            (new ReferenceProjectionRepository($this->db))->clearForEntry($uuid);
+        });
 
         foreach ($assets as $blob) {
             $this->events?->emitAfterCommit(new AssetDetached(
@@ -782,10 +794,10 @@ final class EntryRepository
 
     public function discardDraft(string $entryUuid, string $locale): void
     {
-        $this->db->table('entry_drafts')
+        LiveWrite::under($this->live, fn () => $this->db->table('entry_drafts')
             ->where('entry_uuid', '=', $entryUuid)
             ->where('locale', '=', $locale)
-            ->delete();
+            ->delete());
     }
 
     private function now(): string

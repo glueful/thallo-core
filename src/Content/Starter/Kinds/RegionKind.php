@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Starter\Kinds;
 
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Regions\RegionRepository;
 use Thallo\Core\Content\Regions\RegionWriteLock;
 use Thallo\Core\Content\Starter\AbstractStarterKind;
@@ -21,6 +23,8 @@ final class RegionKind extends AbstractStarterKind
         private readonly RegionRepository $regions,
         private readonly GeneralSettings $settings,
         private readonly Connection $db,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -90,7 +94,7 @@ final class RegionKind extends AbstractStarterKind
     {
         // A writer like any other (regions-stage spec §4.5): under the region lock, and bumping
         // the version so an editor holding the old one gets a conflict instead of writing past it.
-        (new RegionWriteLock($this->db))->within(function () use ($definition, $oldKey): void {
+        $rename = function () use ($definition, $oldKey): void {
             $row = $this->db->table('regions')->where('slug', '=', $oldKey)->first();
             if ($row === null) {
                 return;
@@ -100,7 +104,8 @@ final class RegionKind extends AbstractStarterKind
                 'lock_version' => (int) ($row['lock_version'] ?? 0) + 1,
                 'updated_at' => gmdate('Y-m-d H:i:s'),
             ]);
-        });
+        };
+        LiveWrite::under($this->live, fn () => (new RegionWriteLock($this->db))->within($rename));
     }
 
     public function syncable(): bool

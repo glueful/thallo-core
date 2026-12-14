@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Http\Controllers;
 
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Core\Content\Events\ModelCreated;
 use Thallo\Core\Content\Events\ModelDeleted;
 use Thallo\Core\Content\Events\ModelUpdated;
 use Thallo\Core\Content\Indexing\EnsureFilterIndexesJob;
 use Thallo\Core\Content\Indexing\FilterIndexJobDispatcher;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Pipeline\PublishEventEmitter;
 use Thallo\Core\Content\Repositories\ContentTypeRepository;
 use Thallo\Core\Content\Routing\RootMountGuard;
@@ -51,6 +53,8 @@ final class ContentTypeController
         /** Type layouts (spec §5.7): deleting a type tombstones its layouts. */
         private readonly ?\Thallo\Core\Content\Layouts\LayoutBindings $layouts = null,
         private readonly ?\Glueful\Database\Connection $db = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -271,7 +275,8 @@ final class ContentTypeController
             $this->types->softDelete((string) $row['uuid']);
             $this->layouts?->tombstoneType((string) $row['slug']);
         };
-        $this->db !== null ? $this->db->transaction($delete) : $delete();
+        $locked = fn () => LiveWrite::under($this->live, $delete);
+        $this->db !== null ? $this->db->transaction($locked) : $locked();
         $this->events?->emitAfterCommit(new ModelDeleted(type: (string) $row['slug'], actor: $this->actor($request)));
         return Response::success([], 'Content type deleted.');
     }

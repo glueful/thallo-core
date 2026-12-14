@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Repositories;
 
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Core\Content\Enums\ScheduleAction;
 use Thallo\Core\Content\Enums\ScheduleStatus;
 use Glueful\Database\Connection;
 use Glueful\Helpers\Utils;
 use Thallo\Contracts\Tenancy\WriteBarrier;
+use Thallo\Core\Content\Live\LiveWrite;
 
 /**
  * Request-path methods (schedule/cancel/forEntry/find) go through the builder and are tenant-scoped
@@ -24,6 +26,8 @@ final class ScheduleRepository
     public function __construct(
         private readonly Connection $db,
         private readonly ?WriteBarrier $barrier = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -31,6 +35,21 @@ final class ScheduleRepository
      * @return array<string,mixed>
      */
     public function schedule(
+        string $entryUuid,
+        string $locale,
+        ScheduleAction $action,
+        string $runAtUtc,
+        ?string $actor,
+    ): array {
+        // What visitors will see is then no longer only what is published.
+        return LiveWrite::under(
+            $this->live,
+            fn (): array => $this->store($entryUuid, $locale, $action, $runAtUtc, $actor),
+        );
+    }
+
+    /** @return array<string,mixed> */
+    private function store(
         string $entryUuid,
         string $locale,
         ScheduleAction $action,

@@ -72,6 +72,9 @@ final class RawPdoWriteAudit implements StaticWriteAudit
         // The layout write locks: the same shape (type layouts spec §5.5); layout rows are written
         // through the builder under them.
         'core/src/Content/Layouts/LayoutWriteLock.php',
+        // The lock on live content: advisory locks and a pg_locks read only; what it covers is written
+        // through the builder.
+        'core/src/Content/Live/PgLiveContentLock.php',
         // The palette row's hold: getPDO() is an identity check only (is this still the connection the
         // row was taken on?); no statement runs through it, and the row is written through the builder.
         'core/src/Content/Palette/PaletteState.php',

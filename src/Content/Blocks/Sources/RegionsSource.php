@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks\Sources;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Regions\RegionWriteLock;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
 
@@ -20,8 +22,12 @@ final class RegionsSource implements BlockDocumentSource
 
     private readonly RegionWriteLock $lock;
 
-    public function __construct(private readonly Connection $db, ?RegionWriteLock $lock = null)
-    {
+    public function __construct(
+        private readonly Connection $db,
+        ?RegionWriteLock $lock = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
+    ) {
         $this->lock = $lock ?? new RegionWriteLock($db);
     }
 
@@ -57,7 +63,7 @@ final class RegionsSource implements BlockDocumentSource
         $expected = (int) $ref->revision;
         $blocks = is_array($fields['blocks'] ?? null) ? array_values($fields['blocks']) : [];
         $stamp = is_array($fields['_schema'] ?? null) ? $fields['_schema'] : null;
-        return $this->lock->within(function () use ($ref, $expected, $blocks, $stamp): bool {
+        $write = function () use ($ref, $expected, $blocks, $stamp): bool {
             $affected = $this->db->table('regions')
                 ->where('slug', '=', $ref->sourceId)
                 ->where('lock_version', '=', $expected)
@@ -68,7 +74,8 @@ final class RegionsSource implements BlockDocumentSource
                     'updated_at' => date('Y-m-d H:i:s'),
                 ]);
             return $affected >= 1;
-        });
+        };
+        return LiveWrite::under($this->live, fn (): bool => $this->lock->within($write));
     }
 
     /**

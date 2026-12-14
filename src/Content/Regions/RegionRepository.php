@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Regions;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Core\Content\Blocks\Sources\BlockContentTypes;
+use Thallo\Core\Content\Live\LiveWrite;
 
 /**
  * regions rows: {slug, blocks JSON, settings JSON}. No draft state, no
@@ -20,6 +22,8 @@ final class RegionRepository
         /** Style class references a save introduces are checked at the write (spec §4.5); null = unchecked. */
         private readonly ?\Thallo\Core\Content\Style\Classes\StyleClassReferenceGuard $guard = null,
         ?RegionWriteLock $lock = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
         $this->lock = $lock ?? new RegionWriteLock($db);
     }
@@ -57,7 +61,7 @@ final class RegionRepository
         // Every writer bumps lock_version (spec §4.5): a job's conditional write on a region
         // saved since is refused. This unconditional form (starter seeding and updates, account-
         // link retirement) is last-write-wins; it runs under the region lock like every writer.
-        $this->lock->within(function () use ($slug, $blocks, $payload): void {
+        $save = function () use ($slug, $blocks, $payload): void {
             for ($attempt = 0; $attempt < 3; $attempt++) {
                 $existing = $this->db->table('regions')->where('slug', '=', $slug)->first();
                 $before = $existing === null
@@ -78,7 +82,8 @@ final class RegionRepository
                 }
             }
             throw new \RuntimeException("region {$slug} kept changing while saving; try again");
-        });
+        };
+        LiveWrite::under($this->live, fn () => $this->lock->within($save));
     }
 
     /**
@@ -95,6 +100,23 @@ final class RegionRepository
         if (!$this->db->withinTransaction() || !$this->lock->isHeld()) {
             throw new \LogicException('RegionRepository::saveExpected must run inside RegionWriteLock::within()');
         }
+        return LiveWrite::under(
+            $this->live,
+            fn (): int => $this->storeExpected($slug, $blocks, $settings, $expected, $updatedBy),
+        );
+    }
+
+    /**
+     * @param list<array<string,mixed>> $blocks
+     * @param array<string,mixed> $settings
+     */
+    private function storeExpected(
+        string $slug,
+        array $blocks,
+        array $settings,
+        ?int $expected,
+        ?string $updatedBy,
+    ): int {
         $payload = [
             'blocks' => json_encode(array_values($blocks)),
             'settings' => json_encode($settings === [] ? (object) [] : $settings),

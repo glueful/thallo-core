@@ -6,6 +6,8 @@ namespace Thallo\Core\Content\Layouts;
 
 use Glueful\Database\Connection;
 use Glueful\Helpers\Utils;
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 
 /**
  * The stored layouts (type layouts spec §5.1). Every write runs under the layout's write lock and
@@ -20,6 +22,8 @@ class LayoutRepository
     public function __construct(
         private readonly Connection $db,
         private readonly LayoutWriteLock $lock,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -59,6 +63,24 @@ class LayoutRepository
         ?string $by,
     ): int {
         $this->assertLocked($surface, $target);
+        return LiveWrite::under(
+            $this->live,
+            fn (): int => $this->storeExpected($surface, $target, $blocks, $settings, $expected, $by),
+        );
+    }
+
+    /**
+     * @param list<array<string,mixed>> $blocks
+     * @param array<string,mixed> $settings
+     */
+    private function storeExpected(
+        string $surface,
+        string $target,
+        array $blocks,
+        array $settings,
+        int $expected,
+        ?string $by,
+    ): int {
         $current = $this->version($surface, $target);
         $exists = $this->find($surface, $target) !== null;
         if ($current !== $expected || ($expected === 0 && $exists)) {
@@ -100,7 +122,7 @@ class LayoutRepository
     public function tombstone(string $surface, string $target, int $expected, ?string $by): int
     {
         $this->assertLocked($surface, $target);
-        $affected = $expected === 0 ? 0 : $this->db->table('layouts')
+        $affected = $expected === 0 ? 0 : LiveWrite::under($this->live, fn (): int => $this->db->table('layouts')
             ->where('surface', '=', $surface)
             ->where('target', '=', $target)
             ->where('lock_version', '=', $expected)
@@ -109,7 +131,7 @@ class LayoutRepository
                 'lock_version' => $expected + 1,
                 'updated_by' => $by,
                 'updated_at' => gmdate('Y-m-d H:i:s'),
-            ]);
+            ]));
         if ($affected < 1) {
             throw new LayoutVersionConflict($this->version($surface, $target));
         }
@@ -124,7 +146,7 @@ class LayoutRepository
      */
     public function persistBlocks(string $surface, string $target, int $expected, array $blocks): bool
     {
-        return $this->lock->within($surface, $target, fn (): bool => $this->db->table('layouts')
+        $write = fn (): bool => $this->db->table('layouts')
             ->where('surface', '=', $surface)
             ->where('target', '=', $target)
             ->where('lock_version', '=', $expected)
@@ -133,7 +155,8 @@ class LayoutRepository
                 'blocks' => json_encode(array_values($blocks), JSON_THROW_ON_ERROR),
                 'lock_version' => $expected + 1,
                 'updated_at' => gmdate('Y-m-d H:i:s'),
-            ]) >= 1);
+            ]) >= 1;
+        return LiveWrite::under($this->live, fn (): bool => $this->lock->within($surface, $target, $write));
     }
 
     /**
@@ -144,7 +167,7 @@ class LayoutRepository
      */
     public function persistSettings(string $surface, string $target, int $expected, array $settings): bool
     {
-        return $this->lock->within($surface, $target, fn (): bool => $this->db->table('layouts')
+        $write = fn (): bool => $this->db->table('layouts')
             ->where('surface', '=', $surface)
             ->where('target', '=', $target)
             ->where('lock_version', '=', $expected)
@@ -153,7 +176,8 @@ class LayoutRepository
                 'settings' => json_encode((object) $settings, JSON_THROW_ON_ERROR),
                 'lock_version' => $expected + 1,
                 'updated_at' => gmdate('Y-m-d H:i:s'),
-            ]) >= 1);
+            ]) >= 1;
+        return LiveWrite::under($this->live, fn (): bool => $this->lock->within($surface, $target, $write));
     }
 
     /** @return list<array<string,mixed>> every layout that is not a tombstone */
@@ -214,7 +238,7 @@ class LayoutRepository
     {
         $first = $this->lock->key($surface, $from) <= $this->lock->key($surface, $to) ? $from : $to;
         $second = $first === $from ? $to : $from;
-        return $this->lock->within($surface, $first, fn (): ?array => $this->lock->within(
+        $move = fn (): ?array => $this->lock->within($surface, $first, fn (): ?array => $this->lock->within(
             $surface,
             $second,
             function () use ($surface, $from, $to, $by): ?array {
@@ -256,6 +280,7 @@ class LayoutRepository
                 return ['from' => $source['lock_version'] + 1, 'to' => $toVersion];
             },
         ));
+        return LiveWrite::under($this->live, $move);
     }
 
     private function assertLocked(string $surface, string $target): void

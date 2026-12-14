@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Regions;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Palette\ColorTokenWalker;
 use Thallo\Core\Content\Palette\PaletteFence;
 use Thallo\Core\Content\Palette\PaletteNormalizer;
@@ -31,6 +33,8 @@ final class RegionSaver
         private readonly ?PaletteFence $fence = null,
         private readonly ?PaletteState $state = null,
         private readonly ?PaletteNormalizer $normalizer = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
         $this->lock = $lock ?? new RegionWriteLock($db);
     }
@@ -62,8 +66,8 @@ final class RegionSaver
         if ($this->fence === null || $this->state === null || $this->normalizer === null) {
             return $this->saveLocked($posted, $expected, $updatedBy, null);
         }
-        // The palette row first, then the region lock (docs/internal/palette-lock-order.md); the regions
-        // normalise under both, against the state the row now holds.
+        // The palette row first, then the locks of saveLocked() (docs/internal/palette-lock-order.md); the
+        // regions normalise under them, against the state the row now holds.
         return $this->fence->within(
             fn (): array => $this->saveLocked($posted, $expected, $updatedBy, $this->state?->lock()),
         );
@@ -76,7 +80,7 @@ final class RegionSaver
      */
     private function saveLocked(array $posted, array $expected, ?string $updatedBy, ?PaletteSnapshot $palette): array
     {
-        return $this->lock->within(function () use ($posted, $expected, $updatedBy, $palette): array {
+        $save = function () use ($posted, $expected, $updatedBy, $palette): array {
             $stored = [];
             $moved = [];
             foreach (RegionDefinitions::slugs() as $slug) {
@@ -135,6 +139,7 @@ final class RegionSaver
                 ];
             }
             return $committed;
-        });
+        };
+        return LiveWrite::under($this->live, fn (): array => $this->lock->within($save));
     }
 }

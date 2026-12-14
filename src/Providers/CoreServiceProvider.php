@@ -1593,19 +1593,21 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
     ): \Thallo\Core\Content\Style\Conversion\SettingsConversion {
         $db = $container->get(Connection::class);
         $types = $container->get(\Thallo\Core\Content\Blocks\Sources\BlockContentTypes::class);
+        $live = $container->get(\Thallo\Contracts\Content\LiveContentLock::class);
         return new \Thallo\Core\Content\Style\Conversion\SettingsConversion(
             // The shared sources, and the trashed entries' drafts and publications, which only the
             // conversion reads (every other walker leaves the trash alone).
             new \Thallo\Core\Content\Blocks\Sources\BlockDocumentSources(
                 ...$container->get(\Thallo\Core\Content\Blocks\Sources\BlockDocumentSources::class)->all(),
                 ...[
-                    new \Thallo\Core\Content\Blocks\Sources\EntryDraftsSource($db, $types, true),
+                    new \Thallo\Core\Content\Blocks\Sources\EntryDraftsSource($db, $types, true, $live),
                     new \Thallo\Core\Content\Blocks\Sources\PublishedEntriesSource(
                         $db,
                         $types,
                         $container->get(\Thallo\Core\Content\Repositories\VersionRepository::class),
                         $container->get(\Thallo\Core\Content\Repositories\ReferenceProjectionRepository::class),
                         true,
+                        $live,
                     ),
                 ],
             ),
@@ -1672,6 +1674,7 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             $container->get(\Thallo\Core\Content\Palette\PaletteFence::class),
             $container->get(\Thallo\Core\Content\Palette\PaletteState::class),
             $container->get(\Thallo\Core\Content\Palette\PaletteNormalizer::class),
+            $container->get(\Thallo\Contracts\Content\LiveContentLock::class),
         );
     }
 
@@ -1865,6 +1868,7 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             $container->has(\Thallo\Contracts\Tenancy\WriteBarrier::class)
                 ? $container->get(\Thallo\Contracts\Tenancy\WriteBarrier::class)
                 : null,
+            $container->get(\Thallo\Contracts\Content\LiveContentLock::class),
         );
     }
 
@@ -2293,6 +2297,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             \Thallo\Core\Content\Fonts\FontLibraryUpgradeStep::class => [
                 'factory' => [self::class, 'makeFontLibraryUpgradeStep'],
                 'shared' => true,
+            ],
+            \Thallo\Contracts\Content\LiveContentLock::class => [
+                'class' => \Thallo\Core\Content\Live\PgLiveContentLock::class,
+                'shared' => true,
+                'arguments' => ['@' . Connection::class],
             ],
             \Thallo\Core\Content\Layouts\LayoutWriteLock::class => [
                 'class' => \Thallo\Core\Content\Layouts\LayoutWriteLock::class,
@@ -3698,6 +3707,7 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             // The palette fence (custom palette spec §4.3): publish and rollback normalise under it.
             $c->get(\Thallo\Core\Content\Palette\PaletteFence::class),
             $c->get(\Thallo\Core\Content\Palette\PaletteNormalizer::class),
+            $c->get(\Thallo\Contracts\Content\LiveContentLock::class),
         );
     }
 

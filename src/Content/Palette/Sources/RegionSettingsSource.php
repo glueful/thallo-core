@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Palette\Sources;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Core\Content\Blocks\Sources\BlockContentTypes;
 use Thallo\Core\Content\Blocks\Sources\BlockDocumentSource;
 use Thallo\Core\Content\Blocks\Sources\DocumentRef;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Regions\RegionWriteLock;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
 
@@ -21,8 +23,12 @@ final class RegionSettingsSource implements BlockDocumentSource
 
     private readonly RegionWriteLock $lock;
 
-    public function __construct(private readonly Connection $db, ?RegionWriteLock $lock = null)
-    {
+    public function __construct(
+        private readonly Connection $db,
+        ?RegionWriteLock $lock = null,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
+    ) {
         $this->lock = $lock ?? new RegionWriteLock($db);
     }
 
@@ -54,13 +60,14 @@ final class RegionSettingsSource implements BlockDocumentSource
         $expected = (int) $ref->revision;
         $settings = is_array($fields['settings'] ?? null) ? $fields['settings'] : [];
         // Under the region lock like every region writer, conditional on the version read.
-        return $this->lock->within(fn (): bool => $this->db->table('regions')
+        $write = fn (): bool => $this->db->table('regions')
             ->where('slug', '=', $ref->sourceId)
             ->where('lock_version', '=', $expected)
             ->update([
                 'settings' => json_encode((object) $settings, JSON_THROW_ON_ERROR),
                 'lock_version' => $expected + 1,
                 'updated_at' => date('Y-m-d H:i:s'),
-            ]) >= 1);
+            ]) >= 1;
+        return LiveWrite::under($this->live, fn (): bool => $this->lock->within($write));
     }
 }

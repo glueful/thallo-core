@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks\Sources;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\Content\LiveContentLock;
+use Thallo\Core\Content\Live\LiveWrite;
 use Thallo\Core\Content\Repositories\ReferenceProjectionRepository;
 use Thallo\Core\Content\Repositories\VersionRepository;
 
@@ -28,6 +30,8 @@ final class PublishedEntriesSource implements BlockDocumentSource
         private readonly VersionRepository $versions,
         private readonly ReferenceProjectionRepository $references,
         private readonly bool $trashed = false,
+        /** The lock on live content; null = not taken (tests, minimal wiring). */
+        private readonly ?LiveContentLock $live = null,
     ) {
     }
 
@@ -73,7 +77,7 @@ final class PublishedEntriesSource implements BlockDocumentSource
     public function persist(DocumentRef $ref, array $fields, ?string $actor = null): bool
     {
         $written = false;
-        $this->db->transaction(function () use ($ref, $fields, $actor, &$written): void {
+        $rewrite = function () use ($ref, $fields, $actor, &$written): void {
             $entry = $ref->sourceId;
             $locale = (string) $ref->locale;
             $number = $this->versions->reserveNextVersionNumber($entry, $locale);
@@ -96,7 +100,8 @@ final class PublishedEntriesSource implements BlockDocumentSource
                 $this->references->rebuildForEntry($entry, $ref->schema, $fields, $locale);
             }
             $written = true;
-        });
+        };
+        $this->db->transaction(fn () => LiveWrite::under($this->live, $rewrite));
         return $written;
     }
 }
