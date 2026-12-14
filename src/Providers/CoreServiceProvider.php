@@ -766,6 +766,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => true,
                 'autowire' => true,
             ],
+            \Thallo\Core\Setup\Doctor\UndrawnBlocksCheck::class => [
+                'class' => \Thallo\Core\Setup\Doctor\UndrawnBlocksCheck::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
             \Thallo\Contracts\Themes\ContentLossSearch::class => [
                 'class' => \Thallo\Core\Content\Blocks\Loss\DbContentLossSearch::class,
                 'shared' => true,
@@ -1449,6 +1454,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             ],
             BlockEditableFieldResolver::class => [
                 'class' => EngineBlockEditableFieldResolver::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            \Thallo\Contracts\Content\BlockTypeLabels::class => [
+                'class' => \Thallo\Core\Content\Blocks\DbBlockTypeLabels::class,
                 'shared' => true,
                 'autowire' => true,
             ],

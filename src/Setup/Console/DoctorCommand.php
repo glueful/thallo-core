@@ -6,6 +6,7 @@ namespace Thallo\Core\Setup\Console;
 
 use Thallo\Core\Setup\Doctor\Check;
 use Thallo\Core\Setup\Doctor\Doctor;
+use Thallo\Core\Setup\Doctor\UndrawnBlocksCheck;
 use Thallo\Core\Settings\GeneralSettings;
 use Thallo\Core\Settings\SettingsStore;
 use Thallo\Core\Setup\PgsqlDatabaseConfigFactory;
@@ -75,6 +76,10 @@ final class DoctorCommand extends BaseCommand
         $workspaces = $reachability?->status === Check::OK ? $this->workspacesCheck() : null;
         if ($workspaces !== null) {
             $checks[] = $workspaces;
+        }
+        $blocks = $reachability?->status === Check::OK ? $this->blocksCheck() : null;
+        if ($blocks !== null) {
+            $checks[] = $blocks;
         }
         $declarations = $this->capabilityDeclarationsCheck();
         if ($declarations !== null) {
@@ -176,6 +181,20 @@ final class DoctorCommand extends BaseCommand
 
         return Check::warn('workspaces', 'Turning workspaces ' . ($off ? 'off' : 'on') . ' is not finished. '
             . $readOnly . 'Run php glueful thallo:tenancy:' . ($off ? 'disable' : 'enable') . '.');
+    }
+
+    /** Published blocks that the theme cannot show. Null before the migrations. */
+    private function blocksCheck(): ?Check
+    {
+        try {
+            return $this->getService(UndrawnBlocksCheck::class)->run();
+        } catch (\Throwable $e) {
+            $isBeforeSetup = $e instanceof \PDOException && ($e->errorInfo[0] ?? null) === '42P01';
+            return $isBeforeSetup ? null : Check::warn(
+                'undrawn-blocks',
+                'Could not look for published blocks the theme cannot show: ' . $e->getMessage(),
+            );
+        }
     }
 
     private function badge(string $status): string

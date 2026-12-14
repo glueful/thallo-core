@@ -38,6 +38,9 @@ final class RawPdoWriteAudit implements StaticWriteAudit
         // The upgrade adoption: system tables only (flags, activation rows, its own record), on the
         // database provision is installing against.
         'core/src/Setup/CapabilityAdoption.php',
+        // The doctor's look for blocks the theme cannot show: only a statement timeout is set by hand; what is
+        // read goes through the builder, in one workspace at a time.
+        'core/src/Setup/Doctor/UndrawnBlocksCheck.php',
         // The update backup's size estimate: pg_database_size(current_database()) — no table read.
         'core/src/Updates/Console/UpdateBackupCommand.php',
         'packages/thallo-analytics/src/Query/AnalyticsQuery.php',
