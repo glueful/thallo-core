@@ -18,6 +18,9 @@ final class ExpandedTargets
     /** @var array<string,string> entry uuid => version uuid (first splice wins) */
     private array $byEntry = [];
 
+    /** Fingerprint of defaults used in this answer, before the conditional GET check. */
+    public string $defaults = '';
+
     /** @var array<string,string> expanded asset uuid => fingerprint of what was described */
     private array $byAsset = [];
 

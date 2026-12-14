@@ -16,9 +16,6 @@ use Thallo\Core\Content\Blocks\BlockTypeRepository;
  */
 final class EngineBlockStyleRegistry implements BlockStyleRegistry
 {
-    /** @var array<string, array<string,mixed>>|null slug => row */
-    private ?array $rows = null;
-
     public function __construct(private readonly BlockTypeRepository $blockTypes)
     {
     }
@@ -57,18 +54,12 @@ final class EngineBlockStyleRegistry implements BlockStyleRegistry
     /** Drop the memo (tests and long-running processes that change block types). */
     public function reset(): void
     {
-        $this->rows = null;
+        $this->blockTypes->resetSchemaMemo();
     }
 
     /** @return array<string,mixed>|null */
     private function row(string $type): ?array
     {
-        if ($this->rows === null) {
-            $this->rows = [];
-            foreach ($this->blockTypes->all() as $row) {
-                $this->rows[(string) $row['slug']] = $row;
-            }
-        }
-        return $this->rows[$type] ?? null;
+        return $this->blockTypes->rowsBySlug()[$type] ?? null;
     }
 }

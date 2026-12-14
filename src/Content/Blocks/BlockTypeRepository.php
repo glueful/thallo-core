@@ -25,8 +25,16 @@ final class BlockTypeRepository
     /** @var array<string, ContentTypeSchema>|null slug => parsed schema (active + inactive) */
     private ?array $schemas = null;
 
-    public function __construct(private readonly Connection $db)
-    {
+    /** @var array<string,array<string,mixed>>|null One snapshot for validation, drawing and defaults. */
+    private ?array $rows = null;
+    private string $workspace = '';
+
+    public function __construct(
+        private readonly Connection $db,
+        private readonly ?\Glueful\Events\EventService $events = null,
+        private readonly ?\Glueful\Extensions\Contracts\Tenancy\CurrentTenantResolver $tenants = null,
+        private readonly ?\Glueful\Bootstrap\ApplicationContext $context = null,
+    ) {
     }
 
     /**
@@ -64,7 +72,7 @@ final class BlockTypeRepository
             'created_at' => $now,
             'updated_at' => $now,
         ]);
-        $this->schemas = null;
+        $this->schemaChanged($data['slug'], [], $data['schema']);
         return $uuid;
     }
 
@@ -93,7 +101,7 @@ final class BlockTypeRepository
         $this->db->table('block_types')->where('uuid', '=', $uuid)->update($style + [
             'updated_at' => gmdate('Y-m-d H:i:s'),
         ]);
-        $this->schemas = null;
+        $this->resetSchemaMemo();
     }
 
     /** The flags a block type may declare (spec §1.7, §3.5). */
@@ -220,7 +228,9 @@ final class BlockTypeRepository
             'schema' => (string) json_encode(array_values($schema)),
             'updated_at' => gmdate('Y-m-d H:i:s'),
         ]);
-        $this->schemas = null;
+        if ($current !== null) {
+            $this->schemaChanged((string) $current['slug'], $current['schema'], $schema);
+        }
     }
 
     /**
@@ -234,11 +244,14 @@ final class BlockTypeRepository
     public function applyMigratedSchema(string $uuid, array $schema): void
     {
         $this->assertBlockSchema($schema);
+        $current = $this->findByUuid($uuid);
         $this->db->table('block_types')->where('uuid', '=', $uuid)->update([
             'schema' => (string) json_encode(array_values($schema)),
             'updated_at' => gmdate('Y-m-d H:i:s'),
         ]);
-        $this->schemas = null;
+        if ($current !== null) {
+            $this->schemaChanged((string) $current['slug'], $current['schema'], $schema);
+        }
     }
 
     /**
@@ -247,8 +260,19 @@ final class BlockTypeRepository
      */
     public function deleteBySlug(string $slug): void
     {
+        $old = $this->findBySlug($slug);
         $this->db->table('block_types')->where('slug', '=', $slug)->delete();
-        $this->schemas = null;
+        $this->schemaChanged($slug, $old['schema'] ?? [], []);
+    }
+
+    private function schemaChanged(string $slug, array $before, array $after): void
+    {
+        $this->resetSchemaMemo();
+        if ($this->events !== null && BlockDefaultResolver::values($before) !== BlockDefaultResolver::values($after)) {
+            $this->db->afterCommit(fn () => $this->events->dispatch(
+                new \Thallo\Core\Content\Events\BlockTypeDefaultsChanged($slug)
+            ));
+        }
     }
 
     /**
@@ -259,7 +283,7 @@ final class BlockTypeRepository
      */
     public function resetSchemaMemo(): void
     {
-        $this->schemas = null;
+        $this->rows = $this->schemas = null;
     }
 
     public function setActive(string $uuid, bool $active): void
@@ -268,7 +292,18 @@ final class BlockTypeRepository
             'active' => $active ? 1 : 0,
             'updated_at' => gmdate('Y-m-d H:i:s'),
         ]);
-        $this->schemas = null;
+        $this->resetSchemaMemo();
+    }
+
+    /** @return array<string,array<string,mixed>> */
+    public function rowsBySlug(): array
+    {
+        $workspace = $this->context === null ? '' : ($this->tenants?->tenantUuid($this->context) ?? '');
+        if ($workspace !== $this->workspace) {
+            $this->resetSchemaMemo();
+            $this->workspace = $workspace;
+        }
+        return $this->rows ??= array_column($this->all(), null, 'slug');
     }
 
     /** @return list<string> the slugs of the block types flagged `layout_only` (field blocks) */
@@ -292,12 +327,13 @@ final class BlockTypeRepository
      */
     public function schemasBySlug(): array
     {
+        $rows = $this->rowsBySlug();
         if ($this->schemas !== null) {
             return $this->schemas;
         }
         $this->schemas = [];
-        foreach ($this->all() as $row) {
-            $this->schemas[(string) $row['slug']] = ContentTypeSchema::fromArray($row['schema']);
+        foreach ($rows as $row) {
+            $this->schemas[(string) $row['slug']] = ContentTypeSchema::fromArray($row['schema'], block: true);
         }
         return $this->schemas;
     }
@@ -323,7 +359,7 @@ final class BlockTypeRepository
                 throw new SchemaParseException("block field '{$name}': block data is never filterable");
             }
         }
-        ContentTypeSchema::fromArray($schema); // full semantic validation (throws SchemaParseException)
+        ContentTypeSchema::fromArray($schema, block: true); // full semantic validation (throws SchemaParseException)
     }
 
     /** @param array<string,mixed> $row @return array<string,mixed> */

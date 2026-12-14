@@ -77,6 +77,7 @@ final class FieldDefinition implements FieldDescriptor
         public readonly ?string $domain = null,
         /** What the entry form calls the field; null shows the name. Presentation only. */
         public readonly ?string $label = null,
+        public readonly mixed $default = null,
     ) {
     }
 
@@ -117,7 +118,7 @@ final class FieldDefinition implements FieldDescriptor
     }
 
     /** @param array<string,mixed> $raw */
-    public static function fromArray(array $raw): self
+    public static function fromArray(array $raw, bool $block = false): self
     {
         $name = isset($raw['name']) && is_string($raw['name']) ? $raw['name'] : '';
         if ($name === '' || preg_match('/\A[a-z][a-z0-9_]*\z/', $name) !== 1) {
@@ -126,6 +127,18 @@ final class FieldDefinition implements FieldDescriptor
         $type = $raw['type'] ?? null;
         if (!is_string($type) || !in_array($type, self::TYPES, true)) {
             throw new SchemaParseException("field '{$name}' has invalid type");
+        }
+        if (array_key_exists('default', $raw)) {
+            if (
+                !$block || !($raw['required'] ?? false) || ($raw['multiple'] ?? false)
+                || !in_array($type, ['string', 'text', 'number', 'boolean', 'datetime', 'enum'], true)
+                || ($type === 'text' && ($raw['format'] ?? 'plain') !== 'plain')
+            ) {
+                throw new SchemaParseException("field '{$name}': this field cannot have a default");
+            }
+            if (in_array($raw['default'], [null, '', []], true)) {
+                throw new SchemaParseException("field '{$name}': the default cannot be empty");
+            }
         }
         $filterable = (bool) ($raw['filterable'] ?? false);
         $filterType = $raw['filter_type'] ?? null;
@@ -286,7 +299,7 @@ final class FieldDefinition implements FieldDescriptor
             throw new SchemaParseException("field '{$name}' label must not exceed 80 characters");
         }
 
-        return new self(
+        $field = new self(
             name: $name,
             type: $type,
             required: (bool) ($raw['required'] ?? false),
@@ -306,6 +319,14 @@ final class FieldDefinition implements FieldDescriptor
             max: $max,
             domain: $domain,
             label: $label === '' ? null : $label,
+            default: $raw['default'] ?? null,
         );
+        if ($field->default !== null) {
+            $error = \Thallo\Core\Content\Validation\FieldValidator::defaultError($field);
+            if ($error !== null) {
+                throw new SchemaParseException("field '{$name}': default {$error}");
+            }
+        }
+        return $field;
     }
 }

@@ -197,6 +197,10 @@ use Thallo\Core\Content\Blocks\BlockMigrationGate;
 use Thallo\Core\Content\Blocks\BlockRestoreProjector;
 use Thallo\Core\Content\Blocks\EngineBlockEditableFieldResolver;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
+use Thallo\Contracts\ThemeBlocks\BlockDefaults;
+use Thallo\Core\Content\Blocks\BlockDefaultResolver;
+use Thallo\Core\Content\Events\BlockTypeDefaultsChanged;
+use Thallo\Core\Content\Pipeline\Listeners\PurgeBlockDefaults;
 use Thallo\Core\Content\Blocks\BlockUsageScanner;
 use Thallo\Core\Content\Blocks\Migration\BlockBackfillRunner;
 use Thallo\Core\Content\Regions\EngineRegionReader;
@@ -718,6 +722,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
         return [
             \Thallo\Contracts\Style\BlockStyleRegistry::class => [
                 'class' => \Thallo\Core\Content\Style\EngineBlockStyleRegistry::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            BlockDefaults::class => [
+                'class' => BlockDefaultResolver::class,
                 'shared' => true,
                 'autowire' => true,
             ],
@@ -1362,6 +1371,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
         return [
             PublishEventEmitter::class => [
                 'class' => PublishEventEmitter::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            PurgeBlockDefaults::class => [
+                'class' => PurgeBlockDefaults::class,
                 'shared' => true,
                 'autowire' => true,
             ],
@@ -4063,6 +4077,7 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 DispatchWebhookListener::class,
                 PurgeCdnListener::class,
             ],
+            BlockTypeDefaultsChanged::class => [PurgeBlockDefaults::class],
             ModelUpdated::class => [
                 InvalidateCacheTagsListener::class,
                 DispatchWebhookListener::class,

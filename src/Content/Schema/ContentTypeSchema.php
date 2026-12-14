@@ -14,14 +14,14 @@ final class ContentTypeSchema implements ContentSchemaReader
     }
 
     /** @param list<array<string,mixed>> $raw */
-    public static function fromArray(array $raw): self
+    public static function fromArray(array $raw, bool $block = false): self
     {
         $byName = [];
         foreach ($raw as $fieldRaw) {
             if (!is_array($fieldRaw)) {
                 throw new SchemaParseException('each field definition must be an object');
             }
-            $field = FieldDefinition::fromArray($fieldRaw);
+            $field = FieldDefinition::fromArray($fieldRaw, $block);
             if (isset($byName[$field->name])) {
                 throw new SchemaParseException("duplicate field name '{$field->name}'");
             }
@@ -63,6 +63,8 @@ final class ContentTypeSchema implements ContentSchemaReader
             'pattern' => $f->pattern,
             'min' => $f->min,
             'max' => $f->max,
-        ], static fn($v): bool => $v !== false && $v !== null && $v !== []), $this->fields());
+            'default' => $f->default,
+        ], static fn($v, $key): bool => $key === 'default'
+            ? $v !== null : $v !== false && $v !== null && $v !== [], ARRAY_FILTER_USE_BOTH), $this->fields());
     }
 }

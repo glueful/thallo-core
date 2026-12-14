@@ -319,7 +319,12 @@ final class TaxonomyController
         $versionUuids[] = (string) ($termRow['version_uuid'] ?? '');
         $entryUuids = array_map(static fn(array $r): string => (string) ($r['entry_uuid'] ?? ''), $rows);
         $entryUuids[] = (string) ($termRow['entry_uuid'] ?? '');
-        $etag = $this->etags->forList($versionUuids, $this->selectionKey($request), $expanded->versionIdentities());
+        $etag = $this->etags->forList(
+            $versionUuids,
+            $this->selectionKey($request),
+            $expanded->versionIdentities(),
+            $expanded->defaults,
+        );
         $cacheTag = $this->etags->cacheTag($entryUuids, (string) $typeRow['slug'], $expanded->entryUuids());
         if ($targetSlug !== (string) $typeRow['slug']) {
             $cacheTag .= ', thallo:type:' . $targetSlug; // self-referencing taxonomies dedupe

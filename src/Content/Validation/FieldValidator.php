@@ -263,6 +263,10 @@ final class FieldValidator
             $present = array_key_exists($field->name, $payload);
             $value = $present ? $payload[$field->name] : null;
 
+            // A default satisfies the field without becoming an authored value.
+            if ($field->default !== null && in_array($value, [null, '', []], true)) {
+                continue;
+            }
             if (!$present || $value === null) {
                 // Required on the entry's OWN fields (depth 0) is enforced even in draft
                 // (the entry form always sends its keys). A nested BLOCK field (depth ≥ 1)
@@ -469,6 +473,14 @@ final class FieldValidator
             }
         }
         return null;
+    }
+
+    /** Only plain scalar fields reach this check. Use the same rules as a submitted value. */
+    public static function defaultError(FieldDefinition $field): ?string
+    {
+        $validator = new self();
+        return $validator->checkType($field, $field->default)
+            ?? $validator->checkConstraints($field, $field->default);
     }
 
     private function checkType(FieldDefinition $field, mixed $value): ?string

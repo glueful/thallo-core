@@ -273,6 +273,7 @@ final class DeliveryController
             (string) $row['version_uuid'],
             $this->selectionKey($request),
             $expanded->versionIdentities(),
+            $expanded->defaults,
         );
         if ($this->etags->matches($request, $etag)) {
             return $this->etags->notModified(
@@ -435,7 +436,12 @@ final class DeliveryController
     ): Response {
         $versionUuids = array_map(static fn(array $r): string => (string) ($r['version_uuid'] ?? ''), $rows);
         $entryUuids = array_map(static fn(array $r): string => (string) ($r['entry_uuid'] ?? ''), $rows);
-        $etag = $this->etags->forList($versionUuids, $this->selectionKey($request), $expanded->versionIdentities());
+        $etag = $this->etags->forList(
+            $versionUuids,
+            $this->selectionKey($request),
+            $expanded->versionIdentities(),
+            $expanded->defaults,
+        );
         $typeSlug = (string) $typeRow['slug'];
 
         return $this->etags->applyHeaders(

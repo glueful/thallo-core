@@ -68,6 +68,7 @@ final class FieldDefinitionData implements RequestData
         /** @var string|null What the entry form calls the field (80 characters at most). */
         #[Rule('string|max:80')]
         public readonly ?string $label = null,
+        public readonly mixed $default = null,
     ) {
     }
 
@@ -97,6 +98,7 @@ final class FieldDefinitionData implements RequestData
             'min' => $this->min,
             'max' => $this->max,
             'label' => $this->label,
+            ...($this->default === null ? [] : ['default' => $this->default]),
         ];
     }
 }

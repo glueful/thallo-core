@@ -34,9 +34,14 @@ final class DeliveryEtag
      *
      * @param list<string> $expanded
      */
-    public function forItem(string $versionUuid, string $selectionKey, array $expanded = []): string
-    {
-        return '"' . sha1($versionUuid . $this->expandedKey($expanded) . '|' . $selectionKey) . '"';
+    public function forItem(
+        string $versionUuid,
+        string $selectionKey,
+        array $expanded = [],
+        string $defaults = '',
+    ): string {
+        return '"' . sha1($versionUuid . $this->expandedKey($expanded) . '|' . $selectionKey
+            . ($defaults === '' ? '' : '|d:' . $defaults)) . '"';
     }
 
     /**
@@ -45,9 +50,14 @@ final class DeliveryEtag
      * @param list<string> $versionUuids in result order
      * @param list<string> $expanded sorted expansion-target identities
      */
-    public function forList(array $versionUuids, string $selectionKey, array $expanded = []): string
-    {
-        return '"' . sha1(implode('|', $versionUuids) . $this->expandedKey($expanded) . '|' . $selectionKey) . '"';
+    public function forList(
+        array $versionUuids,
+        string $selectionKey,
+        array $expanded = [],
+        string $defaults = '',
+    ): string {
+        return '"' . sha1(implode('|', $versionUuids) . $this->expandedKey($expanded) . '|' . $selectionKey
+            . ($defaults === '' ? '' : '|d:' . $defaults)) . '"';
     }
 
     /** @param list<string> $expanded */
