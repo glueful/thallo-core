@@ -1,0 +1,1 @@
+import{Mt as e,T as t,U as n,y as r}from"./vue.runtime.esm-bundler-B1EPD5PH.js";var i={class:`max-w-56 text-xs text-error`,role:`status`,"data-test":`not-loaded`},a=t({__name:`NotLoaded`,props:{what:{default:`These settings`}},setup(t){return(a,o)=>(n(),r(`p`,i,e(t.what)+` could not be loaded. Open the page again. `,1))}});export{a as t};
