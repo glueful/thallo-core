@@ -5,6 +5,12 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks;
 
 use Thallo\Core\Content\Blocks\Migration\BlockInstanceWalker;
+use Thallo\Core\Content\Blocks\Sources\BlockDocumentSource;
+use Thallo\Core\Content\Blocks\Sources\BlockDocumentSources;
+use Thallo\Core\Content\Blocks\Sources\DocumentRef;
+use Thallo\Core\Content\Blocks\Sources\LayoutsSource;
+use Thallo\Core\Content\Blocks\Sources\RegionsSource;
+use Thallo\Core\Content\Blocks\Sources\SavedSectionsSource;
 use Thallo\Core\Content\Repositories\ContentTypeRepository;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
 use Glueful\Database\Connection;
@@ -12,7 +18,8 @@ use Glueful\Database\Connection;
 /**
  * On-demand block-type usage scan (block-migrations spec §6) — "current content
  * that could become editable/live again": current drafts + pinned publications of
- * NON-DELETED entries (archived included), nested to the depth cap, all locales.
+ * NON-DELETED entries (archived included), nested to the depth cap, all locales, and
+ * the layouts, the header and footer, and the saved sections.
  * Historical versions never count (the restore projector fences them). Content-
  * type `block_types` picker allowlists are REPORTED, never gating. Admin cold
  * path — no projection table.
@@ -25,6 +32,8 @@ final class BlockUsageScanner
         private readonly Connection $db,
         private readonly ContentTypeRepository $contentTypes,
         private readonly BlockInstanceWalker $walker,
+        /** Where layouts, regions and saved sections are read; null = not counted (minimal wiring). */
+        private readonly ?BlockDocumentSources $documents = null,
     ) {
     }
 
@@ -33,7 +42,10 @@ final class BlockUsageScanner
      *   total: int,
      *   per_type: list<array{type: string, drafts: int, publications: int,
      *     sample: list<array{entry_uuid: string, title: ?string}>}>,
-     *   allowlists: list<string>
+     *   allowlists: list<string>,
+     *   layouts: int,
+     *   regions: int,
+     *   saved_sections: int
      * }
      */
     public function usage(string $slug): array
@@ -103,11 +115,30 @@ final class BlockUsageScanner
             }
         }
 
+        $documents = $this->documentsWith($slug);
+
         return [
-            'total' => $total,
+            'total' => $total + array_sum($documents),
             'per_type' => $perType,
             'allowlists' => $allowlists,
+            'layouts' => $documents[LayoutsSource::ID],
+            'regions' => $documents[RegionsSource::ID],
+            'saved_sections' => $documents[SavedSectionsSource::ID],
         ];
+    }
+
+    /** @return array<string,int> source => how many of its documents have the block */
+    private function documentsWith(string $slug): array
+    {
+        $counts = [LayoutsSource::ID => 0, RegionsSource::ID => 0, SavedSectionsSource::ID => 0];
+        $this->documents?->only(...array_keys($counts))->each(
+            function (BlockDocumentSource $source, DocumentRef $ref) use ($slug, &$counts): void {
+                if (in_array($slug, $this->walker->slugsIn($ref->fields, $ref->schema), true)) {
+                    $counts[$source->id()]++;
+                }
+            },
+        );
+        return $counts;
     }
 
     private function hasBlocksField(ContentTypeSchema $schema): bool

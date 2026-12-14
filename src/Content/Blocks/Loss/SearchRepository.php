@@ -1,0 +1,97 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Thallo\Core\Content\Blocks\Loss;
+
+use Glueful\Database\Connection;
+use Glueful\Helpers\Utils;
+
+/**
+ * The stored searches for blocks that a change would hide. One belongs to the user who started it and lives
+ * an hour, however often it goes on. The table is the installation's: one change can reach several
+ * workspaces, and a search has a state for each. It has ids only, never a title or any content.
+ */
+final class SearchRepository
+{
+    public const SECONDS = 3600;
+
+    private const TABLE = 'block_searches';
+
+    public function __construct(private readonly Connection $db)
+    {
+    }
+
+    /**
+     * @param string $about which change it is for
+     * @param array<string,SearchState> $states by workspace; '' = the one it was started in
+     * @return string its uuid
+     */
+    public function create(string $user, string $about, array $states): string
+    {
+        $this->expire();
+        $uuid = Utils::generateNanoID();
+        $this->db->table(self::TABLE)->insert([
+            'uuid' => $uuid,
+            'user_uuid' => $user,
+            'about' => $about,
+            'state' => self::encode($states),
+            'created_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+        return $uuid;
+    }
+
+    /**
+     * @return array{uuid: string, about: string, states: array<string,SearchState>}|null null for one that is
+     *     not there, too old or another user's
+     */
+    public function find(string $uuid, string $user): ?array
+    {
+        $row = $this->db->table(self::TABLE)
+            ->where('uuid', '=', $uuid)
+            ->where('user_uuid', '=', $user)
+            ->where('created_at', '>=', self::oldest())
+            ->first();
+        return $row === null ? null : [
+            'uuid' => (string) $row['uuid'],
+            'about' => (string) $row['about'],
+            'states' => array_map(
+                SearchState::fromArray(...),
+                json_decode((string) $row['state'], true, 512, JSON_THROW_ON_ERROR),
+            ),
+        ];
+    }
+
+    /**
+     * @param array<string,SearchState> $states
+     * @return bool false where {@see find()} would find nothing: then nothing is stored
+     */
+    public function save(string $uuid, string $user, array $states): bool
+    {
+        return $this->db->table(self::TABLE)
+            ->where('uuid', '=', $uuid)
+            ->where('user_uuid', '=', $user)
+            ->where('created_at', '>=', self::oldest())
+            ->update(['state' => self::encode($states)]) > 0;
+    }
+
+    /** Deletes those that are too old; every new one does it, so nothing else has to. */
+    public function expire(): int
+    {
+        return (int) $this->db->table(self::TABLE)->where('created_at', '<', self::oldest())->delete();
+    }
+
+    /** @param array<string,SearchState> $states */
+    private static function encode(array $states): string
+    {
+        return json_encode(
+            array_map(static fn (SearchState $state): array => $state->toArray(), $states),
+            JSON_THROW_ON_ERROR,
+        );
+    }
+
+    private static function oldest(): string
+    {
+        return gmdate('Y-m-d H:i:s', time() - self::SECONDS);
+    }
+}

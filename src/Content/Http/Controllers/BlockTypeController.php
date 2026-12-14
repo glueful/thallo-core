@@ -376,11 +376,13 @@ final class BlockTypeController
     #[ApiOperation(
         summary: 'Block type usage across current content',
         description: 'On-demand scan of current drafts + pinned publications (non-deleted entries, '
-            . 'archived included, nested blocks counted). Historical versions never count. '
+            . 'archived included, nested blocks counted), layouts, the header and footer, and saved '
+            . 'sections. Historical versions never count. '
             . 'Content-type blockTypes picker allowlists are reported but never gate deletion.',
         tags: ['Thallo Admin'],
     )]
-    #[ApiResponse(200, description: 'Usage counts per content type, samples, and allowlist appearances.')]
+    #[ApiResponse(200, description: 'Usage counts per content type with samples, counts of `layouts`, '
+        . '`regions` and `saved_sections`, the `total`, and allowlist appearances.')]
     #[ApiResponse(404, schema: ErrorResponse::class, envelope: false, description: 'Unknown slug.')]
     public function usage(Request $request, string $slug): Response
     {
@@ -393,7 +395,8 @@ final class BlockTypeController
     #[ApiOperation(
         summary: 'Hard-delete an UNUSED block type',
         description: 'Destructive cleanup for unused/mistaken types only (block-migrations spec §6): '
-            . 'refuses while any current draft/publication uses the type (the usage scan re-runs '
+            . 'refuses while any current draft/publication, layout, region or saved section uses the type '
+            . '(the usage scan re-runs '
             . 'server-side) or while a migration is active. No force flag — deactivate is the '
             . 'editorial path.',
         tags: ['Thallo Admin'],
