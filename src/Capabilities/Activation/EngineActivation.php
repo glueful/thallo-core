@@ -41,10 +41,16 @@ final class EngineActivation
      * throws. Between the two its tables join the site's workspaces ({@see adopt()}).
      *
      * @param ?string $capability the capability the engine is for, whose adoption contributor has its id
+     * @param bool $running it was on when the activation began ({@see adopt()})
      * @return array{status: 'prepared'|'cache_stale'|'already', error: ?string, notice: ?string}
      */
-    public function prepare(string $package, string $provider, string $actor, ?string $capability = null): array
-    {
+    public function prepare(
+        string $package,
+        string $provider,
+        string $actor,
+        ?string $capability = null,
+        bool $running = false,
+    ): array {
         $operation = app($this->context, ExtensionSchemaExecutor::class)->migrateProtected($package, $actor);
         $migrated = [ExtensionOperation::STATUS_SUCCEEDED, ExtensionOperation::STATUS_CACHE_STALE];
         if (!in_array($operation->status, $migrated, true)) {
@@ -53,7 +59,7 @@ final class EngineActivation
             );
         }
 
-        $notice = $capability === null ? null : $this->adopt($capability);
+        $notice = $capability === null ? null : $this->adopt($capability, $running);
 
         return $this->lock->within(function () use ($provider, $notice): array {
             $already = $this->isListed($provider);
@@ -72,11 +78,12 @@ final class EngineActivation
     /**
      * On a site that has workspaces, gives the capability's tables what they lack for them, also when
      * the engine was listed by a deploy ({@see LateAdoption}). Returns what could not join, for the
-     * owner, with the engine free to go on; any other failure throws, and the engine stays off.
+     * owner, with the engine free to go on. Any other failure throws, and the engine stays off, unless
+     * it was $running: then it goes on as before, and the failure is returned too.
      */
-    public function adopt(string $capability): ?string
+    public function adopt(string $capability, bool $running = false): ?string
     {
-        return app($this->context, LateAdoption::class)->adopt($capability);
+        return app($this->context, LateAdoption::class)->adopt($capability, $running);
     }
 
     /**

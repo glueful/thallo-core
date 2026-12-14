@@ -38,7 +38,8 @@ final class ActivationStore
 
     /**
      * Starts a generation, or joins the open one. Starting also completes MARK_PREPARING and
-     * publishes the capability off — in this one transaction.
+     * publishes the capability off — in this one transaction. The result keeps `was_on` when the
+     * capability was on until then.
      */
     public function startOrJoin(string $capability, string $actor): ActivationRecord
     {
@@ -49,16 +50,18 @@ final class ActivationStore
                 return ActivationRecord::fromRow($row);
             }
             $generation = (int) $row['generation'] + 1;
+            $wasOn = $this->states->storedFresh($capability) === true;
             $this->db->getPDO()->prepare(
                 "UPDATE capability_activations SET generation = ?, status = ?, steps_done = ?::jsonb,
                    failed_step = NULL, error = NULL, remedy = NULL, owner_token = NULL,
-                   lease_expires_at = NULL, workspaces = '{}'::jsonb, result = '{}'::jsonb, actor = ?,
+                   lease_expires_at = NULL, workspaces = '{}'::jsonb, result = ?::jsonb, actor = ?,
                    started_at = NOW(), updated_at = NOW()
                  WHERE capability = ?"
             )->execute([
                 $generation,
                 ActivationStatus::PREPARING,
                 (string) json_encode([ActivationStep::MARK_PREPARING]),
+                (string) json_encode((object) ($wasOn ? ['was_on' => true] : [])),
                 $actor,
                 $capability,
             ]);

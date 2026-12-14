@@ -70,7 +70,7 @@ final class ActivationRunner
                 }
                 try {
                     $record = match ($step) {
-                        ActivationStep::ENABLE_ENGINE => $this->enableEngine($lease, $capability, $engine),
+                        ActivationStep::ENABLE_ENGINE => $this->enableEngine($lease, $record, $engine),
                         ActivationStep::VERIFY_BOOT => $this->verifyBoot($lease, $capability, $engine['provider']),
                         ActivationStep::SEED_BLOCKS => $this->seedBlocks($lease, $capability, $record),
                         ActivationStep::GRANT_PERMISSIONS => $this->grantPermissions($lease, $capability),
@@ -100,10 +100,13 @@ final class ActivationRunner
     }
 
     /** @param array{package: string, provider: class-string} $engine */
-    private function enableEngine(ActivationLease $lease, string $capability, array $engine): ActivationRecord
+    private function enableEngine(ActivationLease $lease, ActivationRecord $record, array $engine): ActivationRecord
     {
+        $capability = $lease->capability;
+        // On until this activation began: what its tables lack must not take it from the site.
+        $running = ($record->result['was_on'] ?? false) === true && $this->engine->isListed($engine['provider']);
         if ($this->engine->isPrepared($engine['package'], $engine['provider'])) {
-            $notice = self::notice($this->engine->adopt($capability));
+            $notice = self::notice($this->engine->adopt($capability, $running));
             if ($this->container->get(ExtensionManager::class)->hasProvider($engine['provider'])) {
                 return $this->store->completeStep(
                     $lease,
@@ -134,6 +137,7 @@ final class ActivationRunner
             $engine['provider'],
             'activation:' . $capability,
             $capability,
+            $running,
         );
         $patch = ['engine' => $prepared['status'] === 'already' ? 'already' : 'prepared']
             + self::notice($prepared['notice']);
