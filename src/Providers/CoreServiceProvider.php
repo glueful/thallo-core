@@ -761,6 +761,26 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => true,
                 'autowire' => true,
             ],
+            \Thallo\Core\Content\Blocks\Loss\LossWorkspaces::class => [
+                'class' => \Thallo\Core\Content\Blocks\Loss\LossWorkspaces::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            \Thallo\Contracts\Themes\ContentLossSearch::class => [
+                'class' => \Thallo\Core\Content\Blocks\Loss\DbContentLossSearch::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            \Thallo\Contracts\Themes\ContentLossTitles::class => [
+                'class' => \Thallo\Core\Content\Blocks\Loss\DbContentLossTitles::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            \Thallo\Core\Content\Http\Controllers\ContentLossController::class => [
+                'class' => \Thallo\Core\Content\Http\Controllers\ContentLossController::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
             \Thallo\Core\Content\Blocks\BlockFactory::class => [
                 'class' => \Thallo\Core\Content\Blocks\BlockFactory::class,
                 'shared' => true,

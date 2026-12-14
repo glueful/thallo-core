@@ -19,6 +19,8 @@ final readonly class SearchState
      * @param array<string,Place> $places place => what was found, only where one of the blocks is
      * @param string $at the last document read, as the search names it; '' = none yet
      * @param int $progress 0–100; 100 only when it is complete
+     * @param string $schemas which block and content types it goes by ({@see BlockPlaceSearch::schemasNow()}):
+     *        with others it would look into other fields, at content that is as it was
      */
     public function __construct(
         public array $slugs,
@@ -27,15 +29,16 @@ final readonly class SearchState
         public string $at = '',
         public bool $complete = false,
         public int $progress = 0,
+        public string $schemas = '',
     ) {
     }
 
     /** @param list<string> $slugs */
-    public static function for(array $slugs): self
+    public static function for(array $slugs, string $schemas = ''): self
     {
         $slugs = array_values(array_unique($slugs));
         sort($slugs);
-        return new self($slugs);
+        return new self($slugs, schemas: $schemas);
     }
 
     /** @return array<string,mixed> */
@@ -49,6 +52,7 @@ final readonly class SearchState
             'at' => $this->at,
             'complete' => $this->complete,
             'progress' => $this->progress,
+            'schemas' => $this->schemas,
         ];
     }
 
@@ -74,6 +78,7 @@ final readonly class SearchState
             $stored['at'],
             $stored['complete'],
             $stored['progress'],
+            $stored['schemas'],
         );
     }
 

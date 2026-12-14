@@ -97,6 +97,9 @@ final class UpdateGeneralSettingsData implements RequestData
         #[\Glueful\Validation\Attributes\ArrayOf('string')]
         #[Rule('array')]
         public readonly ?array $listing_types = null,
+        /** @var string|null Confirms what the theme hides: the `search` of the complete list in the last answer. */
+        #[Rule('string')]
+        public readonly ?string $hide_blocks = null,
     ) {
     }
 }

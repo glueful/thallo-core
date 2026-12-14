@@ -42,12 +42,13 @@ final class SearchRepository
     }
 
     /**
-     * @return array{uuid: string, about: string, states: array<string,SearchState>}|null null for one that is
-     *     not there, too old or another user's
+     * @return array{uuid: string, about: string, states: array<string,SearchState>, revision: string}|null null
+     *     for one that is not there, too old or another user's. Every save gives it another revision
      */
     public function find(string $uuid, string $user): ?array
     {
         $row = $this->db->table(self::TABLE)
+            ->selectRaw('uuid, about, state, xmin::text AS revision')
             ->where('uuid', '=', $uuid)
             ->where('user_uuid', '=', $user)
             ->where('created_at', '>=', self::oldest())
@@ -59,20 +60,25 @@ final class SearchRepository
                 SearchState::fromArray(...),
                 json_decode((string) $row['state'], true, 512, JSON_THROW_ON_ERROR),
             ),
+            'revision' => (string) $row['revision'],
         ];
     }
 
     /**
      * @param array<string,SearchState> $states
-     * @return bool false where {@see find()} would find nothing: then nothing is stored
+     * @param ?string $revision the one these states go on from; null = whatever is there
+     * @return bool false where {@see find()} would find nothing, or another revision: then nothing is stored
      */
-    public function save(string $uuid, string $user, array $states): bool
+    public function save(string $uuid, string $user, array $states, ?string $revision = null): bool
     {
-        return $this->db->table(self::TABLE)
+        $search = $this->db->table(self::TABLE)
             ->where('uuid', '=', $uuid)
             ->where('user_uuid', '=', $user)
-            ->where('created_at', '>=', self::oldest())
-            ->update(['state' => self::encode($states)]) > 0;
+            ->where('created_at', '>=', self::oldest());
+        if ($revision !== null) {
+            $search->where('xmin', '=', $revision);
+        }
+        return $search->update(['state' => self::encode($states)]) > 0;
     }
 
     /** Deletes those that are too old; every new one does it, so nothing else has to. */

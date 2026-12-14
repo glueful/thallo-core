@@ -12,16 +12,26 @@ use Glueful\Events\EventService;
 use Glueful\Http\Response;
 use Glueful\Routing\RouteCache;
 use Glueful\Routing\RouteManifest;
+use Symfony\Component\HttpFoundation\Request;
+use Thallo\Contracts\Content\LiveContentBusy;
+use Thallo\Contracts\Content\LiveContentLock;
 use Thallo\Contracts\Delivery\PreviewThemeValidator;
 use Thallo\Contracts\Settings\ThemeAppearanceChanged;
 use Thallo\Contracts\Style\StyleArtifactCompiler;
 use Thallo\Contracts\Style\StyleCompileFailed;
 use Thallo\Contracts\Settings\ThemeChanged;
+use Thallo\Contracts\Themes\ContentLoss;
+use Thallo\Contracts\Themes\ContentLossSearch;
+use Thallo\Contracts\Themes\ContentLossTitles;
+use Thallo\Contracts\Themes\ContentWouldDisappear;
 use Thallo\Contracts\Themes\ThemeActivationCheck;
+use Thallo\Contracts\Themes\ThemeBlockLoss;
 use Thallo\Contracts\Themes\ThemeChangeBusy;
 use Thallo\Contracts\Themes\ThemeChangeLock;
 use Thallo\Contracts\Themes\ThemeChangeLockUnavailable;
+use Thallo\Core\Content\Blocks\Loss\LossWorkspaces;
 use Thallo\Core\Settings\PaletteSettings;
+use Thallo\Core\Support\ActorHelper;
 use Thallo\Render\Theme\ThemeColors;
 use Thallo\Render\Theme\ThemeDesign;
 use Glueful\Routing\Attributes\ApiOperation;
@@ -42,6 +52,9 @@ final class GeneralSettingsController
 
     /** The most templates a refused theme is refused with by name. */
     private const NAMED_PROBLEMS = 5;
+
+    /** For tests: told when the last look is about to be made, and when it has been, inside the transaction. */
+    private readonly ?\Closure $step;
 
     public function __construct(
         private readonly GeneralSettings $settings,
@@ -69,7 +82,16 @@ final class GeneralSettingsController
         private readonly ?ThemeChangeLock $themeLock = null,
         /** Whether a theme works with what was edited for it in the Theme editor. */
         private readonly ?ThemeActivationCheck $themeActivation = null,
+        /** Which blocks a choice takes away, soft-bound with the render pack; then where they are. */
+        private readonly ?ThemeBlockLoss $blockLoss = null,
+        private readonly ?ContentLossSearch $contentLoss = null,
+        private readonly ?ContentLossTitles $lossTitles = null,
+        private readonly ?LossWorkspaces $workspaces = null,
+        /** Keeps a page from being published between the last look at the content and the new theme. */
+        private readonly ?LiveContentLock $liveContent = null,
+        ?callable $step = null,
     ) {
+        $this->step = $step === null ? null : $step(...);
     }
 
     /** GET /v1/admin/settings/general */
@@ -118,31 +140,36 @@ final class GeneralSettingsController
     #[ApiOperation(
         summary: 'Update general settings',
         description: 'Persists the submitted settings to settings (only supplied fields change). '
-            . 'Applies on the next request — no restart. Requires `content.manage`.',
+            . 'Applies on the next request — no restart. A theme that would hide content that visitors see is '
+            . 'refused until `hide_blocks` confirms the complete list. Requires `content.manage`.',
         tags: ['Thallo Settings'],
     )]
     #[ApiResponse(200, schema: GeneralSettingsResultData::class, description: 'Settings saved.')]
-    #[ApiResponse(409, description: 'A theme is being changed just now. Nothing was saved; try again.')]
+    #[ApiResponse(409, description: 'Nothing was saved. Either a theme or content is being changed just now: try '
+        . 'again. Or `error.details.code` is `CONTENT_WOULD_DISAPPEAR`, and `error.details.loss` is what the '
+        . 'chosen theme would hide, as the content-loss routes answer it: go on with its `search` until it is '
+        . 'complete, then send the same settings with it as `hide_blocks`.')]
     #[ApiResponse(422, description: 'Invalid value (non-positive page size, max < default, …).')]
-    public function update(UpdateGeneralSettingsData $input): Response
+    public function update(UpdateGeneralSettingsData $input, ?Request $request = null): Response
     {
         $theme = $this->themeToStore($input->theme);
         if ($theme === null || $this->themeLock === null) {
-            $done = $this->store($input, $theme);
+            $done = $this->store($input, $theme, $request);
         } else {
             // Until it is stored, nobody deletes or replaces the theme or edits its templates.
-            $store = function () use ($input, $theme): Response|\Closure {
+            $store = function (bool $isLocked = true) use ($input, $theme, $request): Response|\Closure {
                 $this->settings->clearStoreCache(); // what was read before the wait may have changed
-                return $this->store($input, $theme);
+                return $this->store($input, $theme, $request, $isLocked);
             };
             try {
                 $done = $this->themeLock->exclusive($store);
             } catch (ThemeChangeBusy $e) {
                 return Response::error($e->getMessage(), 409);
             } catch (ThemeChangeLockUnavailable) {
-                // The host has no connection left for it: saved as it was before there was a lock.
-                // What that risks is a theme deleted in the same moment, and then RENDER_THEME is served.
-                $done = $store();
+                // The host has no connection left for it: saved as it was before there was a lock, unless a
+                // block would go. What that risks is a theme deleted in the same moment, and then
+                // RENDER_THEME is served.
+                $done = $store(false);
             }
         }
         return $done instanceof Response ? $done : $done();
@@ -168,11 +195,16 @@ final class GeneralSettingsController
 
     /**
      * @param ?string $theme the choice to store: '' = clear it, null = leave it
+     * @param bool $isLocked false = the host has no connection left for the lock on theme changes
      * @return Response|\Closure(): Response a refusal, with nothing stored; or what is left once all is
      *         stored, which needs no lock: telling who listens, and the answer
      */
-    private function store(UpdateGeneralSettingsData $input, ?string $theme): Response|\Closure
-    {
+    private function store(
+        UpdateGeneralSettingsData $input,
+        ?string $theme,
+        ?Request $request,
+        bool $isLocked = true,
+    ): Response|\Closure {
         $errors = $this->validate($input, $theme);
         if ($errors !== []) {
             return Response::validation($errors);
@@ -180,6 +212,20 @@ final class GeneralSettingsController
         $refusal = $theme === null ? null : $this->refusalOf($theme);
         if ($refusal !== null) {
             return Response::validation(['theme' => $refusal], $refusal);
+        }
+        $lost = $theme === null ? [] : $this->blocksLost($theme);
+        if ($lost !== [] && !$isLocked) {
+            return Response::error('The theme cannot be changed safely just now. Try again.', 409);
+        }
+        $user = ($request === null ? null : ActorHelper::uuidFromRequest($request)) ?? '';
+        $loss = null;
+        $isConfirmed = false;
+        if ($lost !== []) {
+            [$loss, $isConfirmed] = $this->lossOf($theme, $lost, $input->hide_blocks, $user);
+            if (!$loss->complete || ($loss->asks && !$isConfirmed)) {
+                return fn (): Response => $this->wouldDisappear($loss, $request);
+            }
+            $this->step('found');
         }
 
         $themeBefore = $this->settings->themeOverride();
@@ -200,7 +246,9 @@ final class GeneralSettingsController
         // The palette's keys and the default locale first, in one transaction that takes the palette
         // row (custom palette spec §4.3): a slot a running replacement replaces cannot be renamed or
         // re-coloured (409), a language that cannot be the default is refused (422), and either way
-        // nothing of this save is written.
+        // nothing of this save is written. Then the theme, which may be refused as well. Without the
+        // other two the palette row is left alone: the theme may wait for content that is being
+        // published, and whoever uses a brand colour would wait for the row meanwhile.
         $paletteKeys = array_filter([
             'theme_neutral_custom' => $input->theme_neutral_custom === null
                 ? null
@@ -222,7 +270,16 @@ final class GeneralSettingsController
             ? $input->default_locale
             : null;
         $saved = null;
-        $first = function () use ($paletteKeys, $locale, &$saved): void {
+        $choose = $theme === null ? null : match (true) {
+            $loss !== null => fn () => $this->liveContent->whileNobodyWrites(
+                fn () => $this->chooseThatHides($theme, $loss->search, $isConfirmed, $user),
+            ),
+            $this->liveContent !== null => fn () => $this->liveContent->whileWriting(
+                fn () => $this->settings->save(['theme' => $theme]),
+            ),
+            default => fn () => $this->settings->save(['theme' => $theme]),
+        };
+        $first = function () use ($paletteKeys, $locale, $choose, &$saved): void {
             // A retried attempt overwrites $saved, so it holds the committed one (plan ruling 13).
             if ($this->paletteMutations !== null) {
                 $saved = $this->paletteMutations->save($paletteKeys, null);
@@ -232,11 +289,18 @@ final class GeneralSettingsController
             if ($locale !== null) {
                 $this->settings->save(['default_locale' => $locale]);
             }
+            $choose === null || $choose();
         };
         try {
-            if ($paletteKeys !== [] || $locale !== null) {
-                $this->paletteFence !== null ? $this->paletteFence->within($first) : $first();
-            }
+            $isFenced = $this->paletteFence !== null && ($paletteKeys !== [] || $locale !== null);
+            $isFenced ? $this->paletteFence->within($first) : $first();
+        } catch (LiveContentBusy) {
+            $this->settings->clearStoreCache();
+            return Response::error('Content is being published just now. Nothing was saved; try again.', 409);
+        } catch (ContentWouldDisappear $refusal) {
+            $this->settings->clearStoreCache();
+            // What it found is stored now that the transaction has ended, and looked through without any lock.
+            return fn (): Response => $this->wouldDisappear($this->contentLoss->keep($refusal), $request);
         } catch (\Thallo\Core\Content\Palette\PaletteConflict $e) {
             $this->settings->clearStoreCache();
             return Response::error($e->getMessage(), 409, ['conflict' => $e->getMessage()]);
@@ -263,7 +327,6 @@ final class GeneralSettingsController
         }
 
         $this->settings->save([
-            'theme' => $theme,
             // The one spelling the stylesheet writes (#ABC → #aabbcc); validated above.
             'theme_accent' => $input->theme_accent === null
                 ? null
@@ -344,6 +407,76 @@ final class GeneralSettingsController
             }
             return Response::success(['settings' => $settings], 'General settings saved.');
         };
+    }
+
+    /** @return list<string> the block types that visitors would no longer get with this choice */
+    private function blocksLost(string $theme): array
+    {
+        return $this->contentLoss === null || $this->liveContent === null
+            ? []
+            : $this->blockLoss?->onChoosing($theme) ?? [];
+    }
+
+    /**
+     * The search that was confirmed, or a new one. It is gone on with here, and stored at once.
+     *
+     * @param list<string> $lost
+     * @return array{ContentLoss, bool} and whether its list was complete when the owner confirmed it
+     */
+    private function lossOf(string $theme, array $lost, ?string $search, string $user): array
+    {
+        $about = $this->about($theme, $lost);
+        $shown = $search === null ? null : $this->contentLoss->find($search, $user);
+        if ($shown?->about !== $about) {
+            $shown = null;
+        }
+        $loss = ($shown === null ? null : $this->contentLoss->resume($shown->search, $user))
+            ?? $this->contentLoss->start($user, $about, ['' => $lost]);
+        // One that had to start again has another id, and a list that nobody has seen.
+        return [$loss, $shown?->complete === true && $loss->search === $shown->search];
+    }
+
+    /** In the transaction, while nobody publishes: everything is looked at again, also what would go. */
+    private function chooseThatHides(string $theme, string $search, bool $isConfirmed, string $user): void
+    {
+        $lost = $this->blocksLost($theme);
+        if ($lost !== []) {
+            $about = $this->about($theme, $lost);
+            $this->contentLoss->assertConfirmed($search, $isConfirmed, $user, $about, ['' => $lost]);
+        }
+        $this->step('looked');
+        $this->settings->save(['theme' => $theme]);
+    }
+
+    /**
+     * What is confirmed, so that it counts for nothing else.
+     *
+     * @param list<string> $lost
+     */
+    private function about(string $theme, array $lost): string
+    {
+        sort($lost);
+        return json_encode(
+            ['choose a theme', $this->workspaces?->here() ?? '', $theme, $lost],
+            JSON_THROW_ON_ERROR,
+        );
+    }
+
+    private function wouldDisappear(ContentLoss $loss, ?Request $request): Response
+    {
+        $shown = $request === null || $this->lossTitles === null ? $loss : $this->lossTitles->for($loss, $request);
+        return Response::error(
+            $loss->complete
+                ? 'This theme does not show some of the blocks on your site. Nothing was saved yet.'
+                : 'Thallo is still looking for content that this theme would hide. Nothing was saved yet.',
+            409,
+            ['code' => 'CONTENT_WOULD_DISAPPEAR', 'loss' => $shown->toArray()],
+        );
+    }
+
+    private function step(string $name): void
+    {
+        $this->step === null || ($this->step)($name);
     }
 
     /** Why the site cannot be served with this choice ('' = none), as the owner reads it; null when it can. */

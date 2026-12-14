@@ -7,6 +7,7 @@ use Thallo\Core\Content\Http\Controllers\BlockTypeController;
 use Thallo\Core\Content\Http\Controllers\DocsSetupController;
 use Thallo\Core\Content\Http\Controllers\PatternController;
 use Thallo\Core\Content\Http\Controllers\StyleClassController;
+use Thallo\Core\Content\Http\Controllers\ContentLossController;
 use Thallo\Core\Content\Http\Controllers\ContentTypeController;
 use Thallo\Core\Content\Http\Controllers\EntryController;
 use Thallo\Core\Content\Http\Controllers\LocaleAdminController;
@@ -439,6 +440,12 @@ $router->group(['prefix' => '/v1/admin'], function (Router $router): void {
 
         $router->put('/settings/general', [GeneralSettingsController::class, 'update'])
             ->middleware('content_permission:content.manage');
+
+        // What a change of theme would hide. The save above refuses with such a search.
+        $router->post('/content-loss/{search}/continue', [ContentLossController::class, 'advance'])
+            ->middleware('content_permission:content.manage,templates.manage');
+        $router->get('/content-loss/{search}', [ContentLossController::class, 'show'])
+            ->middleware('content_permission:content.manage,templates.manage');
     });
 
     $router->group(['middleware' => ['tenant_system', 'auth']], function (Router $router): void {

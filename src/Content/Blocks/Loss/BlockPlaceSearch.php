@@ -121,6 +121,19 @@ final class BlockPlaceSearch
     }
 
     /**
+     * Which fields the content is looked for in: a block type or a content type whose fields have changed gives
+     * another answer about the same documents.
+     */
+    public function schemasNow(): string
+    {
+        $blocks = array_column($this->blockTypes->all(), 'schema', 'slug');
+        $contents = array_map(static fn (ContentTypeSchema $type): array => $type->toArray(), $this->schemas());
+        ksort($blocks);
+        ksort($contents);
+        return hash('xxh128', json_encode([$blocks, $contents], JSON_THROW_ON_ERROR));
+    }
+
+    /**
      * Reads these places again and replaces what the state has of them. One that is gone is gone from the
      * state too; one that it did not have is added.
      *
@@ -154,6 +167,7 @@ final class BlockPlaceSearch
                 $state->at,
                 $state->complete,
                 $state->progress,
+                $state->schemas,
             );
         });
     }
@@ -172,13 +186,21 @@ final class BlockPlaceSearch
                     $after = (string) $row['position'];
                     if (hrtime(true) >= $until) {
                         $progress = max($state->progress, $this->progress(count($marks), $schemas));
-                        return new SearchState($state->slugs, $marks, $found, "{$source}:{$after}", false, $progress);
+                        return new SearchState(
+                            $state->slugs,
+                            $marks,
+                            $found,
+                            "{$source}:{$after}",
+                            false,
+                            $progress,
+                            $state->schemas,
+                        );
                     }
                 }
             } while (count($rows) === self::BATCH);
             $after = null;
         }
-        return new SearchState($state->slugs, $marks, $found, '', true, 100);
+        return new SearchState($state->slugs, $marks, $found, '', true, 100, $state->schemas);
     }
 
     /** @param array<string,ContentTypeSchema> $schemas */
