@@ -12,6 +12,7 @@ use Symfony\Component\HttpFoundation\Request;
 use Thallo\Contracts\Themes\ContentLoss;
 use Thallo\Contracts\Themes\ContentLossSearch;
 use Thallo\Contracts\Themes\ContentLossTitles;
+use Thallo\Contracts\Themes\ContentLossUnavailable;
 use Thallo\Core\Http\DTOs\Responses\ContentLossResultData;
 use Thallo\Core\Support\ActorHelper;
 
@@ -40,10 +41,15 @@ final class ContentLossController
     )]
     #[ApiResponse(200, schema: ContentLossResultData::class, description: 'What it has found so far.')]
     #[ApiResponse(404, description: 'No such search: unknown, another user\'s, or more than an hour old.')]
+    #[ApiResponse(409, description: 'The server has to be put right first, and the message says how: the migrations of '
+        . 'an update have not run, or PHP has too little memory for the list.')]
     public function advance(Request $request, string $search): Response
     {
         $user = ActorHelper::uuidFromRequest($request);
-        return $this->answer($user === null ? null : $this->searches->resume($search, $user), $request);
+        return $this->answer(
+            fn (): ?ContentLoss => $user === null ? null : $this->searches->resume($search, $user),
+            $request,
+        );
     }
 
     #[ApiOperation(
@@ -57,6 +63,8 @@ final class ContentLossController
     #[QueryParam('limit', type: 'integer', description: 'How many rows, 1 to 200. Default 50.')]
     #[ApiResponse(200, schema: ContentLossResultData::class, description: 'The search, and those rows.')]
     #[ApiResponse(404, description: 'No such search: unknown, another user\'s, or more than an hour old.')]
+    #[ApiResponse(409, description: 'The server has to be put right first, and the message says how: the migrations of '
+        . 'an update have not run, or PHP has too little memory for the list.')]
     public function show(Request $request, string $search): Response
     {
         $user = ActorHelper::uuidFromRequest($request);
@@ -64,7 +72,7 @@ final class ContentLossController
         $number = static fn (string $name, int $default): int => is_numeric($query[$name] ?? null)
             ? (int) $query[$name]
             : $default;
-        return $this->answer($user === null ? null : $this->searches->find(
+        return $this->answer(fn (): ?ContentLoss => $user === null ? null : $this->searches->find(
             $search,
             $user,
             max(0, $number('offset', 0)),
@@ -72,8 +80,14 @@ final class ContentLossController
         ), $request);
     }
 
-    private function answer(?ContentLoss $loss, Request $request): Response
+    /** @param \Closure(): ?ContentLoss $search */
+    private function answer(\Closure $search, Request $request): Response
     {
+        try {
+            $loss = $search();
+        } catch (ContentLossUnavailable $e) {
+            return Response::error($e->getMessage(), 409);
+        }
         return $loss === null
             ? Response::notFound('This search is not there any more. Start again.')
             : Response::success(['loss' => $this->titles->for($loss, $request)->toArray()]);

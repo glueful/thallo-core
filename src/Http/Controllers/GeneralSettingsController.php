@@ -23,6 +23,7 @@ use Thallo\Contracts\Settings\ThemeChanged;
 use Thallo\Contracts\Themes\ContentLoss;
 use Thallo\Contracts\Themes\ContentLossSearch;
 use Thallo\Contracts\Themes\ContentLossTitles;
+use Thallo\Contracts\Themes\ContentLossUnavailable;
 use Thallo\Contracts\Themes\ContentWouldDisappear;
 use Thallo\Contracts\Themes\ThemeActivationCheck;
 use Thallo\Contracts\Themes\ThemeBlockLoss;
@@ -52,8 +53,6 @@ final class GeneralSettingsController
 
     /** The most templates a refused theme is refused with by name. */
     private const NAMED_PROBLEMS = 5;
-
-    private const UNSAFE = 'The theme cannot be changed safely just now. Try again.';
 
     /**
      * For tests: told when a chosen theme is about to be stored (`found`), and in the transaction when the last
@@ -151,18 +150,23 @@ final class GeneralSettingsController
     )]
     #[ApiResponse(200, schema: GeneralSettingsResultData::class, description: 'Settings saved.')]
     #[ApiResponse(409, description: 'Nothing was saved. Either a theme or content is being changed just now: try '
-        . 'again. Or `error.details.code` is `CONTENT_WOULD_DISAPPEAR`, and `error.details.loss` is what the '
+        . 'again. Or the server has to be put right first, and the message says how. Or '
+        . '`error.details.code` is `CONTENT_WOULD_DISAPPEAR`, and `error.details.loss` is what the '
         . 'chosen theme would hide, as the content-loss routes answer it: go on with its `search` until it is '
         . 'complete, then send the same settings with it as `hide_blocks`.')]
     #[ApiResponse(422, description: 'Invalid value (non-positive page size, max < default, …).')]
     public function update(UpdateGeneralSettingsData $input, ?Request $request = null): Response
     {
-        $answer = $this->tryToStore($input, $request);
-        if ($answer instanceof ContentLoss && $answer->complete && !$answer->asks) {
-            // Visitors lose nothing. The lock was let go of for the search, so everything is worked out again,
-            // and only once: what changes again meanwhile is for the next save.
-            $this->settings->clearStoreCache();
-            $answer = $this->tryToStore($input, $request, $answer);
+        try {
+            $answer = $this->tryToStore($input, $request);
+            if ($answer instanceof ContentLoss && $answer->complete && !$answer->asks) {
+                // Visitors lose nothing. The lock was let go of for the search, so everything is worked out again,
+                // and only once: what changes again meanwhile is for the next save.
+                $this->settings->clearStoreCache();
+                $answer = $this->tryToStore($input, $request, $answer);
+            }
+        } catch (ContentLossUnavailable $e) {
+            return Response::error($e->getMessage(), 409);
         }
         return $answer instanceof ContentLoss ? $this->wouldDisappear($answer, $request) : $answer;
     }
@@ -190,10 +194,14 @@ final class GeneralSettingsController
             } catch (ThemeChangeBusy $e) {
                 return Response::error($e->getMessage(), 409);
             } catch (ThemeChangeLockUnavailable) {
-                // The host has no connection left for it: saved as it was before there was a lock, unless a
-                // block would go. What that risks is a theme deleted in the same moment, and then
+                // The host has no connection left for it: saved as it was before there was a lock, unless
+                // visitors would lose a block. What that risks is a theme deleted in the same moment, and then
                 // RENDER_THEME is served.
                 $done = $store(false);
+                $done = $done instanceof Response ? $done : $done();
+                return $done instanceof ContentLoss && $done->asks
+                    ? Response::error(ThemeChangeLockUnavailable::MESSAGE, 409)
+                    : $done;
             }
         }
         return $done instanceof Response ? $done : $done();
@@ -239,9 +247,6 @@ final class GeneralSettingsController
             return Response::validation(['theme' => $refusal], $refusal);
         }
         $lost = $theme === null ? [] : $this->blocksLost($theme);
-        if ($lost !== [] && !$isLocked) {
-            return Response::error(self::UNSAFE, 409);
-        }
         $user = ($request === null ? null : ActorHelper::uuidFromRequest($request)) ?? '';
         $isConfirmed = false;
         if ($lost !== [] && $found === null) {
@@ -253,7 +258,10 @@ final class GeneralSettingsController
                     => ($shown === null ? null : $this->contentLoss->resume($shown->search, $user))
                         ?? $this->contentLoss->start($user, $about, ['' => $lost]);
             }
-            [$found, $isConfirmed] = [$shown, true];
+            if (!$isLocked && $shown->asks) {
+                return Response::error(ThemeChangeLockUnavailable::MESSAGE, 409);
+            }
+            [$found, $isConfirmed] = [$shown, $isLocked];
         }
 
         $themeBefore = $this->settings->themeOverride();
@@ -330,7 +338,7 @@ final class GeneralSettingsController
             // What it found is stored now that the transaction has ended, and looked through without any lock.
             return $isLocked
                 ? fn (): ContentLoss => $this->contentLoss->keep($refusal)
-                : Response::error(self::UNSAFE, 409);
+                : Response::error(ThemeChangeLockUnavailable::MESSAGE, 409);
         } catch (\Thallo\Core\Content\Palette\PaletteConflict $e) {
             $this->settings->clearStoreCache();
             return Response::error($e->getMessage(), 409, ['conflict' => $e->getMessage()]);
@@ -487,7 +495,9 @@ final class GeneralSettingsController
             : $this->lossTitles->for($loss, $request);
         return Response::error(
             $loss->complete
-                ? 'This theme does not show some of the blocks on your site. Nothing was saved yet.'
+                // A page that was open over an update has no list to show, and no box to tick.
+                ? 'This theme does not show some of the blocks on your site. Nothing was saved yet. Reload this page '
+                    . 'if you do not see the list of them.'
                 : 'Thallo is still looking for content that this theme would hide. Nothing was saved yet.',
             409,
             ['code' => 'CONTENT_WOULD_DISAPPEAR', 'loss' => $shown->toArray()],
