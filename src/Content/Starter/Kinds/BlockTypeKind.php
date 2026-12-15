@@ -22,6 +22,9 @@ use Thallo\Contracts\Starter\StarterBlockTypeRegistry;
 
 final class BlockTypeKind extends AbstractStarterKind
 {
+    /** @var list<string>|null Only set on the copy used by one workspace transaction. */
+    private ?array $syncThemeSlugs = null;
+
     /**
      * @param CapabilityRegistry|null $capabilities Applies each contribution's
      *        {@see StarterBlockTypeDefinition::$requiresCapability}: a gated definition is part
@@ -36,10 +39,18 @@ final class BlockTypeKind extends AbstractStarterKind
     ) {
     }
 
+    /** The shared kind outlives the transaction and can serve another workspace next. */
+    public function forSync(): self
+    {
+        $copy = clone $this;
+        $copy->syncThemeSlugs = (new ThemeBlockRepository($this->db))->introduced();
+        return $copy;
+    }
+
     /** @return list<string> Theme names must still be visible to the collision check. */
     public function themeSlugs(): array
     {
-        return (new ThemeBlockRepository($this->db))->introduced();
+        return $this->syncThemeSlugs ?? (new ThemeBlockRepository($this->db))->introduced();
     }
 
     public function locateForAdoption(StarterDefinition $definition): ?array

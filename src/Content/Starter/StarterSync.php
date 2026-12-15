@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Starter;
 
+use Thallo\Core\Content\Starter\Kinds\BlockTypeKind;
 use Thallo\Core\Settings\SettingsStore;
 use Glueful\Bootstrap\ApplicationContext;
 use Glueful\Extensions\Contracts\Tenancy\TenantAdministration;
@@ -59,6 +60,9 @@ final class StarterSync implements TenantStarterSync
 
     private function syncKind(StarterKind $kind, SeedContext $seed, SyncReport $report): void
     {
+        if ($kind instanceof BlockTypeKind) {
+            $kind = $kind->forSync();
+        }
         $encountered = [];
         foreach ($kind->definitions() as $definition) {
             $encountered[$definition->sourceId] = true;
