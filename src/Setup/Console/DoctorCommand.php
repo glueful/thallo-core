@@ -6,6 +6,7 @@ namespace Thallo\Core\Setup\Console;
 
 use Thallo\Contracts\Capability\CapabilityRegistry;
 use Thallo\Contracts\ThemeBlocks\ThemePartsStatus;
+use Thallo\Contracts\Themes\ThemeVersionConfirmation;
 use Thallo\Core\Setup\Doctor\Check;
 use Thallo\Core\Setup\Doctor\Doctor;
 use Thallo\Core\Setup\Doctor\UndrawnBlocksCheck;
@@ -69,6 +70,8 @@ final class DoctorCommand extends BaseCommand
                 storedTheme: $this->storedTheme(),
                 environment: $environment,
                 workspaceThemes: $this->workspaceThemes(),
+                confirmations: $container->has(ThemeVersionConfirmation::class)
+                    ? $container->get(ThemeVersionConfirmation::class) : null,
                 parts: $container->has(ThemePartsStatus::class) ? $container->get(ThemePartsStatus::class) : null,
             );
         }

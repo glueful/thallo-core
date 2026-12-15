@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Setup\Doctor;
 
 use Thallo\Contracts\ThemeBlocks\ThemePartsStatus;
+use Thallo\Contracts\Themes\ThemeVersionConfirmation;
 use Dotenv\Dotenv;
 use Dotenv\Exception\InvalidFileException;
 use Glueful\Installer\ConnectionTester;
@@ -60,10 +61,12 @@ final class Doctor
         private readonly ?array $workspaceThemes = null,
         private readonly bool $updating = false,
         private readonly ?ThemePartsStatus $parts = null,
+        ?ThemeVersionConfirmation $confirmations = null,
     ) {
         $this->themes = new ThemeResolver(
             $basePath . '/themes',
             dirname((string) (new \ReflectionClass(ThemeLocator::class))->getFileName(), 2) . '/themes',
+            $confirmations === null ? null : $confirmations->isConfirmed(...),
         );
     }
 
@@ -118,6 +121,13 @@ final class Doctor
         }
         [$vocabulary, $themeChecks] = $this->themeChecks();
         array_push($checks, ...$themeChecks);
+        try {
+            foreach ($this->themes->waitingWarnings() as $warning) {
+                $checks[] = Check::warn('waiting-theme', $warning);
+            }
+        } catch (ThemeConfigError $e) {
+            $checks[] = Check::warn('waiting-theme', $e->getMessage());
+        }
         if ($vocabulary !== null) {
             $checks[] = $this->styleArtifactCheck($vocabulary);
         }
