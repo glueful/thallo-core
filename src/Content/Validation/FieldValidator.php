@@ -27,6 +27,9 @@ final class FieldValidator
     /** True for the validator `forLayouts()` makes: field blocks are accepted. */
     private bool $forLayouts = false;
 
+    /** @var ?\Closure(string):bool Only a starter page can depend on a pack that is missing here. */
+    private ?\Closure $deferUnknown = null;
+
     /**
      * Data keys a block type no longer defines that stay accepted for a deprecation cycle
      * (overlay control spec, Part 3): the Container's Content-tab Overlay retired into its style
@@ -74,6 +77,14 @@ final class FieldValidator
     private function sanitizer(): RichHtmlSanitizer
     {
         return $this->sanitizer ??= new TipTapHtmlSanitizer();
+    }
+
+    /** Check only. No caller may save a partly checked page as cleaned data. */
+    public function checkStarterPage(ContentTypeSchema $schema, array $payload, \Closure $deferUnknown): void
+    {
+        $check = clone $this;
+        $check->deferUnknown = $deferUnknown;
+        $check->validate($schema, $payload);
     }
 
     /** A validator for a layout's blocks: the one place field blocks are accepted (type layouts spec §5.6). */
@@ -612,6 +623,9 @@ final class FieldValidator
             }
             $type = $block['type'] ?? null;
             if (!is_string($type) || !isset($schemas[$type])) {
+                if (is_string($type) && $this->deferUnknown !== null && ($this->deferUnknown)($type)) {
+                    continue;
+                }
                 $errors[$path] = 'unknown block type' . (is_string($type) ? " '{$type}'" : '');
                 continue;
             }

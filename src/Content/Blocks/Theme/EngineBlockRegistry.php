@@ -63,22 +63,15 @@ final class EngineBlockRegistry implements BlockRegistry
             $schema,
             $providers,
         ): array {
+            // A disabled pack's slugs are known. Only an absent pack could supply an unknown one.
+            $defer = static fn (string $slug): bool => isset($providers[$slug])
+                ? in_array($providers[$slug], $missing, true)
+                : $absent;
             try {
-                $validator->validate($schema, ['blocks' => $items]);
+                $validator->checkStarterPage($schema, ['blocks' => $items], $defer);
                 return [];
             } catch (ValidationException $e) {
-                $errors = $e->errors();
-                // A disabled pack's slugs are known. Only an absent pack could supply an unknown one.
-                foreach ($errors as $path => $error) {
-                    if ($missing === [] || !preg_match("/^unknown block type '([^']+)'$/D", $error, $match)) {
-                        continue;
-                    }
-                    $provider = $providers[$match[1]] ?? null;
-                    if ($provider === null ? $absent : in_array($provider, $missing, true)) {
-                        unset($errors[$path]);
-                    }
-                }
-                return $errors;
+                return $e->errors();
             }
         };
     }
