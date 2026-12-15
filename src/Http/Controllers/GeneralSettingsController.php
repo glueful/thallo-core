@@ -265,7 +265,8 @@ final class GeneralSettingsController
                 }
             } else {
                 $plan = $this->themeBlocks->plan($after, strcasecmp($before, $after) !== 0);
-                $conflicts = $plan->conflicts($this->workspaces?->here() ?: 'This site');
+                $label = ($this->workspaces?->here() ?? '') === '' ? 'This site' : 'This workspace';
+                $conflicts = $plan->conflicts($label);
                 if ($conflicts !== []) {
                     return Response::error(
                         implode(' ', array_map(ThemeChoicePlan::explain(...), $conflicts)),
