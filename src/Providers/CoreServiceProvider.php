@@ -198,6 +198,8 @@ use Thallo\Core\Content\Blocks\BlockRestoreProjector;
 use Thallo\Core\Content\Blocks\EngineBlockEditableFieldResolver;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Contracts\ThemeBlocks\BlockDefaults;
+use Thallo\Contracts\ThemeBlocks\BlockRegistry;
+use Thallo\Core\Content\Blocks\Theme\EngineBlockRegistry;
 use Thallo\Core\Content\Blocks\BlockDefaultResolver;
 use Thallo\Core\Content\Events\BlockTypeDefaultsChanged;
 use Thallo\Core\Content\Pipeline\Listeners\PurgeBlockDefaults;
@@ -722,6 +724,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
         return [
             \Thallo\Contracts\Style\BlockStyleRegistry::class => [
                 'class' => \Thallo\Core\Content\Style\EngineBlockStyleRegistry::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            BlockRegistry::class => [
+                'class' => EngineBlockRegistry::class,
                 'shared' => true,
                 'autowire' => true,
             ],
