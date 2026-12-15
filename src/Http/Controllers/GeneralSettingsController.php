@@ -27,6 +27,7 @@ use Thallo\Contracts\Themes\ContentLossUnavailable;
 use Thallo\Contracts\Themes\ContentWouldDisappear;
 use Thallo\Contracts\Themes\ThemeActivationCheck;
 use Thallo\Contracts\Themes\ThemeBlockLoss;
+use Thallo\Contracts\Themes\ThemeChangeBlocked;
 use Thallo\Contracts\Themes\ThemeChangeBusy;
 use Thallo\Contracts\Themes\ThemeChangeLock;
 use Thallo\Contracts\Themes\ThemeChangeLockUnavailable;
@@ -191,7 +192,7 @@ final class GeneralSettingsController
             };
             try {
                 $done = $this->themeLock->exclusive($store);
-            } catch (ThemeChangeBusy $e) {
+            } catch (ThemeChangeBusy | ThemeChangeBlocked $e) {
                 return Response::error($e->getMessage(), 409);
             } catch (ThemeChangeLockUnavailable) {
                 // The host has no connection left for it: saved as it was before there was a lock, unless
