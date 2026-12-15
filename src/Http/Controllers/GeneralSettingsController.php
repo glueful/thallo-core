@@ -29,6 +29,10 @@ use Thallo\Contracts\Themes\ThemeActivationCheck;
 use Thallo\Contracts\Themes\ThemeBlockLoss;
 use Thallo\Contracts\Themes\ThemeChangeBlocked;
 use Thallo\Contracts\Themes\ThemeChangeBusy;
+use Thallo\Contracts\ThemeBlocks\BlocksChangedMeanwhile;
+use Thallo\Contracts\ThemeBlocks\ThemeChoicePlan;
+use Thallo\Contracts\Themes\ThemeChangeLockLost;
+use Thallo\Contracts\ThemeBlocks\ThemeBlocksOfChoice;
 use Thallo\Contracts\Themes\ThemeChangeLock;
 use Thallo\Contracts\Themes\ThemeChangeLockUnavailable;
 use Thallo\Core\Content\Blocks\Loss\LossWorkspaces;
@@ -57,7 +61,7 @@ final class GeneralSettingsController
 
     /**
      * For tests: told when a chosen theme is about to be stored (`found`), and in the transaction when the last
-     * look has been made (`looked`) and the theme is written (`stored`).
+     * look has been made and the theme is written. A save with blocks also reports their write and the commit.
      */
     private readonly ?\Closure $step;
 
@@ -95,6 +99,7 @@ final class GeneralSettingsController
         /** Keeps a page from being published between the last look at the content and the new theme. */
         private readonly ?LiveContentLock $liveContent = null,
         ?callable $step = null,
+        private readonly ?ThemeBlocksOfChoice $themeBlocks = null,
     ) {
         $this->step = $step === null ? null : $step(...);
     }
@@ -183,7 +188,7 @@ final class GeneralSettingsController
     ): Response|ContentLoss {
         $theme = $this->themeToStore($input->theme);
         if ($theme === null || $this->themeLock === null) {
-            $done = $this->store($input, $theme, $request, $found);
+            $done = $this->store($input, $theme, $request, $found, false);
         } else {
             // Until it is stored, nobody deletes or replaces the theme or edits its templates.
             $store = function (bool $isLocked = true) use ($input, $theme, $request, $found): Response|\Closure {
@@ -247,6 +252,29 @@ final class GeneralSettingsController
         if ($refusal !== null) {
             return Response::validation(['theme' => $refusal], $refusal);
         }
+        $plan = null;
+        if ($theme !== null && $this->themeBlocks !== null) {
+            $old = $this->settings->themeOverride() ?? '';
+            $before = $this->themeActivation?->inEffect($old) ?? $old;
+            $after = $this->themeActivation?->inEffect($theme) ?? $theme;
+            if (!$isLocked) {
+                foreach (array_unique([$old, $before, $after]) as $name) {
+                    if ($name !== '' && $this->themeBlocks->concerns($name)) {
+                        return Response::error(ThemeBlocksOfChoice::UNSAFE, 409);
+                    }
+                }
+            } else {
+                $plan = $this->themeBlocks->plan($after, strcasecmp($before, $after) !== 0);
+                $conflicts = $plan->conflicts($this->workspaces?->here() ?: 'This site');
+                if ($conflicts !== []) {
+                    return Response::error(
+                        implode(' ', array_map(ThemeChoicePlan::explain(...), $conflicts)),
+                        409,
+                        ['conflicts' => $conflicts],
+                    );
+                }
+            }
+        }
         $lost = $theme === null ? [] : $this->blocksLost($theme);
         $user = ($request === null ? null : ActorHelper::uuidFromRequest($request)) ?? '';
         $isConfirmed = false;
@@ -308,7 +336,7 @@ final class GeneralSettingsController
             : null;
         $saved = null;
         $search = $lost === [] ? null : $found?->search;
-        $write = fn () => $this->chooseTheme((string) $theme, $search, $isConfirmed, $user);
+        $write = fn () => $this->chooseTheme((string) $theme, $search, $isConfirmed, $user, $plan);
         $choose = match (true) {
             $theme === null => null,
             $this->liveContent === null => $write,
@@ -331,6 +359,10 @@ final class GeneralSettingsController
         try {
             $isFenced = $this->paletteFence !== null && ($paletteKeys !== [] || $locale !== null);
             $isFenced ? $this->paletteFence->within($first, seesOthers: $lost !== []) : $first();
+            $plan?->result === null || $this->step('committed');
+        } catch (BlocksChangedMeanwhile | ThemeChangeLockLost $e) {
+            $this->settings->clearStoreCache();
+            return Response::error($e->getMessage(), 409);
         } catch (LiveContentBusy) {
             $this->settings->clearStoreCache();
             return Response::error('Content is being published just now. Nothing was saved; try again.', 409);
@@ -462,8 +494,13 @@ final class GeneralSettingsController
      *
      * @param ?string $search null = nothing was lost a moment ago
      */
-    private function chooseTheme(string $theme, ?string $search, bool $isConfirmed, string $user): void
-    {
+    private function chooseTheme(
+        string $theme,
+        ?string $search,
+        bool $isConfirmed,
+        string $user,
+        ?ThemeChoicePlan $plan,
+    ): void {
         $lost = $this->blocksLost($theme);
         if ($lost !== []) {
             $about = $this->about($theme, $lost);
@@ -471,6 +508,11 @@ final class GeneralSettingsController
             $this->contentLoss->assertConfirmed($search ?? '', $isConfirmed, $user, $about, ['' => $lost]);
         }
         $this->step('looked');
+        if ($plan?->result !== null) {
+            $this->themeBlocks->write($plan);
+            $this->step('written');
+            $this->themeLock->assertHeld();
+        }
         $this->settings->save(['theme' => $theme]);
         $this->step('stored');
     }

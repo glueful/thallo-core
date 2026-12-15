@@ -34,6 +34,7 @@ final readonly class ThemeBlockPlanner
     ): array {
         $theme = strtolower($theme);
         $plans = $conflicts = $required = [];
+        $needsWrite = false;
         // Include the input rows. An edit to Active, for instance, leaves the proposed definition identical.
         $mark = hash_init('sha256');
         hash_update($mark, serialize([$theme, $parts, $restoreDeclined, $restore]));
@@ -53,6 +54,7 @@ final readonly class ThemeBlockPlanner
                 continue;
             }
             if ($row === null) {
+                $needsWrite = true;
                 $plans[] = new BlockPlan($wanted, BlockShape::introduced($wanted, $theme), [], true);
                 continue;
             }
@@ -71,7 +73,8 @@ final readonly class ThemeBlockPlanner
             $result = BlockUpdateRules::apply(
                 $now,
                 $wanted,
-                $restore ? $wanted : $last,
+                // Even an old version can be this workspace's first use of the block.
+                $restore && $last !== null ? $wanted : $last,
                 $theme,
                 $this->migratedAway($row, $record, $restore),
             );
@@ -79,6 +82,11 @@ final readonly class ThemeBlockPlanner
                 $conflicts[] = $result;
                 continue;
             }
+            // Sharing an unchanged block can still create an ownership record.
+            $needsWrite = $needsWrite || $result->changes || $last?->toArray() !== $wanted->toArray()
+                || $shape === null || $now->setBy !== $result->shape->setBy
+                || $now->inactiveDefaults !== $result->shape->inactiveDefaults
+                || $now->byThemes?->toArray() !== $result->shape->byThemes?->toArray();
             $plans[] = $result;
             if (!$countLacking) {
                 continue;
@@ -96,7 +104,7 @@ final readonly class ThemeBlockPlanner
         }
         $lacking = $required === [] ? [] : $this->lacking($required);
         return [
-            'plans' => $plans, 'conflicts' => $conflicts, 'lacking' => $lacking,
+            'needsWrite' => $needsWrite, 'plans' => $plans, 'conflicts' => $conflicts, 'lacking' => $lacking,
             'restoreDeclined' => $restoreDeclined, 'restore' => $restore, 'mark' => hash_final($mark),
         ];
     }
