@@ -42,6 +42,8 @@ final class UndrawnBlocksCheck
     public function run(float $seconds = 10.0): Check
     {
         $until = microtime(true) + $seconds;
+        // During an upgrade the published-block check can run before migration 052.
+        $checkClashes = $this->registry !== null && $this->db->getSchemaBuilder()->hasTable('theme_blocks');
         $clashes = [];
         $found = $maybe = $unread = $inactive = $late = [];
         $isAll = true;
@@ -56,8 +58,8 @@ final class UndrawnBlocksCheck
                 continue;
             }
             try {
-                [$looked, $taken] = $this->workspaces->in($uuid, function () use ($uuid, $until): array {
-                    $owned = (new ThemeBlockRepository($this->db))->introduced();
+                [$looked, $taken] = $this->workspaces->in($uuid, function () use ($uuid, $until, $checkClashes): array {
+                    $owned = $checkClashes ? (new ThemeBlockRepository($this->db))->introduced() : [];
                     $taken = $owned === [] ? [] : array_intersect($owned, $this->registry?->reservedSlugs() ?? []);
                     return [$this->look($uuid, $until), $taken];
                 });
