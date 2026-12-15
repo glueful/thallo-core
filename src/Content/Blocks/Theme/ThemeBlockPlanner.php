@@ -30,6 +30,7 @@ final readonly class ThemeBlockPlanner
         bool $restoreDeclined,
         bool $restore,
         array $reserved,
+        bool $countLacking = true,
     ): array {
         $theme = strtolower($theme);
         $plans = $conflicts = $required = [];
@@ -79,6 +80,9 @@ final readonly class ThemeBlockPlanner
                 continue;
             }
             $plans[] = $result;
+            if (!$countLacking) {
+                continue;
+            }
             $before = array_column($row['schema'], null, 'name');
             foreach ($result->stored->fields as $field) {
                 $name = $field['name'];

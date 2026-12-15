@@ -38,7 +38,15 @@ final class EngineBlockRegistry implements BlockRegistry
     public function write(string $theme, ThemeParts $parts, array $plan): void
     {
         $writer = $this->writer ?? throw new \LogicException('Missing theme block writer.');
-        $writer->write($this, $theme, $parts, $plan);
+        $planner = $this->planner ?? throw new \LogicException('Missing theme block planner.');
+        $writer->write($theme, $parts, $plan, fn (): array => $planner->plan(
+            $theme,
+            $parts,
+            $plan['restoreDeclined'],
+            $plan['restore'],
+            $this->reservedSlugs(),
+            countLacking: false,
+        ));
     }
 
     public function assertFields(array $fields): array

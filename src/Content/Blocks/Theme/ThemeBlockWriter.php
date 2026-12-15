@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks\Theme;
 
 use Thallo\Contracts\Content\LiveContentLock;
-use Thallo\Contracts\ThemeBlocks\BlockRegistry;
 use Thallo\Contracts\ThemeBlocks\BlocksChangedMeanwhile;
 use Thallo\Contracts\ThemeBlocks\ThemeParts;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
@@ -20,14 +19,17 @@ final readonly class ThemeBlockWriter
     ) {
     }
 
-    public function write(BlockRegistry $registry, string $theme, ThemeParts $parts, array $plan): void
+    /** @param \Closure(): array $replan Read the definitions again under the row locks. */
+    public function write(string $theme, ThemeParts $parts, array $plan, \Closure $replan): void
     {
         if (!$this->db->withinTransaction()) {
             throw new \LogicException('The theme and its blocks must commit together.');
         }
-        $this->live->whileWriting(function () use ($registry, $theme, $parts, $plan): void {
+        $this->live->whileWriting(function () use ($theme, $parts, $plan, $replan): void {
             $locked = $this->records->lock(array_keys($parts->blocks));
-            $fresh = $registry->plan($theme, $parts, $plan['restoreDeclined'], $plan['restore']);
+            $fresh = $replan();
+            // The number of published pages missing a value is advice for the review only.
+            unset($fresh['lacking'], $plan['lacking']);
             if ($fresh['conflicts'] !== [] || serialize($fresh) !== serialize($plan)) {
                 throw new BlocksChangedMeanwhile();
             }
