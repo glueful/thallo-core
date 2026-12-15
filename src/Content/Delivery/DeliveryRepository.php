@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Delivery;
 
 use Glueful\Database\Connection;
+use Thallo\Core\Content\Schema\ContentTypeSchema;
 use Glueful\Database\QueryBuilder;
 
 /**
@@ -425,10 +426,15 @@ final class DeliveryRepository
      *
      * @param list<string>     $entryUuids
      * @param list<string>|null $grantedScopes null = anonymous (no api_key_scopes)
+     * @param array<string,ContentTypeSchema>|null $schemas Optional target schemas, kept out of public rows.
      * @return array<string,array<string,mixed>> keyed by entry_uuid
      */
-    public function publishedByEntryUuids(array $entryUuids, string $locale, ?array $grantedScopes): array
-    {
+    public function publishedByEntryUuids(
+        array $entryUuids,
+        string $locale,
+        ?array $grantedScopes,
+        ?array &$schemas = null,
+    ): array {
         if ($entryUuids === []) {
             return [];
         }
@@ -438,13 +444,14 @@ final class DeliveryRepository
             ->join('content_types as ct', 'ct.uuid', '=', 'e.content_type_uuid')
             ->select([
                 'p.entry_uuid', 'v.uuid AS version_uuid', 'v.fields', 'v.version',
-                'ct.slug AS _type_slug', 'ct.public_delivery AS _public',
+                'ct.slug AS _type_slug', 'ct.public_delivery AS _public', 'ct.schema AS _schema',
             ])
             ->whereIn('p.entry_uuid', $entryUuids)
             ->where('e.status', '=', 'active')
             ->where('p.locale', '=', $locale)
             ->get();
         $out = [];
+        $byType = [];
         foreach ($rows as $r) {
             $accessible = DeliveryVisibility::isAccessible(
                 (bool) ($r['_public'] ?? false),
@@ -454,7 +461,13 @@ final class DeliveryRepository
             if (!$accessible) {
                 continue; // caller can't read this target's type — resolves to null downstream
             }
-            unset($r['_type_slug'], $r['_public']); // never surface the visibility metadata
+            if ($schemas !== null) {
+                $byType[$r['_type_slug']] ??= ContentTypeSchema::fromArray(
+                    is_string($r['_schema']) ? (json_decode($r['_schema'], true) ?? []) : (array) $r['_schema']
+                );
+                $schemas[$r['entry_uuid']] = $byType[$r['_type_slug']];
+            }
+            unset($r['_type_slug'], $r['_public'], $r['_schema']);
             $out[$r['entry_uuid']] = $this->hydrate($r);
         }
         return $out;

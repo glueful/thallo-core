@@ -31,11 +31,28 @@ final class BlockDefaultResolver implements BlockDefaults
         return $values;
     }
 
-    public function fill(string $type, array $data): array
+    public function fill(string $type, array $data, int $depth = 1, ?callable $onUse = null): array
     {
-        foreach ($this->blocks->rowsBySlug()[$type]['schema'] ?? [] as $field) {
-            if (isset($field['default']) && in_array($data[$field['name']] ?? null, [null, '', []], true)) {
-                $data[$field['name']] = $field['default'];
+        $schema = $this->blocks->schemasBySlug()[$type] ?? null;
+        foreach ($schema?->fields() ?? [] as $field) {
+            $name = $field->name;
+            $value = $data[$name] ?? null;
+            if ($field->default !== null && in_array($value, [null, '', []], true)) {
+                $data[$name] = $field->default;
+                if ($onUse !== null) {
+                    $onUse($type);
+                }
+            }
+            if (
+                $field->type !== 'blocks' || $depth >= BlockDepth::MAX
+                || !is_array($value) || !array_is_list($value)
+            ) {
+                continue;
+            }
+            foreach ($value as $i => $child) {
+                if (is_string($child['type'] ?? null) && is_array($child['data'] ?? null)) {
+                    $data[$name][$i]['data'] = $this->fill($child['type'], $child['data'], $depth + 1, $onUse);
+                }
             }
         }
         return $data;

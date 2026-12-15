@@ -18,11 +18,22 @@ final class ExpandedTargets
     /** @var array<string,string> entry uuid => version uuid (first splice wins) */
     private array $byEntry = [];
 
-    /** Fingerprint of defaults used in this answer, before the conditional GET check. */
-    public string $defaults = '';
+    /** @var array<string,true> Across the whole response, including archive terms and members. */
+    private array $defaultTypes = [];
 
     /** @var array<string,string> expanded asset uuid => fingerprint of what was described */
     private array $byAsset = [];
+
+    public function usedDefault(string $type): void
+    {
+        $this->defaultTypes[$type] = true;
+    }
+
+    /** @return list<string> */
+    public function defaultTypes(): array
+    {
+        return array_keys($this->defaultTypes);
+    }
 
     public function add(string $entryUuid, string $versionUuid): void
     {

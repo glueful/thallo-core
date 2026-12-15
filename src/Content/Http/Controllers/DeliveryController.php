@@ -273,7 +273,7 @@ final class DeliveryController
             (string) $row['version_uuid'],
             $this->selectionKey($request),
             $expanded->versionIdentities(),
-            $expanded->defaults,
+            $this->itemShaper()->defaultFingerprint($expanded),
         );
         if ($this->etags->matches($request, $etag)) {
             return $this->etags->notModified(
@@ -440,7 +440,7 @@ final class DeliveryController
             $versionUuids,
             $this->selectionKey($request),
             $expanded->versionIdentities(),
-            $expanded->defaults,
+            $this->itemShaper()->defaultFingerprint($expanded),
         );
         $typeSlug = (string) $typeRow['slug'];
 

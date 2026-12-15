@@ -323,7 +323,7 @@ final class TaxonomyController
             $versionUuids,
             $this->selectionKey($request),
             $expanded->versionIdentities(),
-            $expanded->defaults,
+            $this->itemShaper()->defaultFingerprint($expanded),
         );
         $cacheTag = $this->etags->cacheTag($entryUuids, (string) $typeRow['slug'], $expanded->entryUuids());
         if ($targetSlug !== (string) $typeRow['slug']) {

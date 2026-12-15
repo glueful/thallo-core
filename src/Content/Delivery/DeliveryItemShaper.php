@@ -21,44 +21,6 @@ use Symfony\Component\HttpFoundation\Request;
  */
 final class DeliveryItemShaper
 {
-    /** Descend through declared slots only. A JSON value that looks like a block is still JSON. */
-    private function fillBlocks(
-        ContentTypeSchema $schema,
-        array $fields,
-        array &$used,
-        int $depth,
-        ?FieldSelector $selection = null,
-    ): array {
-        if ($depth > \Thallo\Core\Content\Blocks\BlockDepth::MAX) {
-            return $fields;
-        }
-        foreach ($schema->fields() as $field) {
-            $name = $field->name;
-            if (
-                $field->type !== 'blocks' || !is_array($fields[$name] ?? null)
-                || ($selection !== null && !$selection->requested($name))
-            ) {
-                continue;
-            }
-            foreach ($fields[$name] as $i => $block) {
-                $type = $block['type'] ?? null;
-                if (!is_string($type) || !is_array($block['data'] ?? null)) {
-                    continue;
-                }
-                $child = $this->blocks?->schemasBySlug()[$type] ?? null;
-                if ($child === null) {
-                    continue;
-                }
-                $data = $this->defaults->fill($type, $block['data']);
-                if ($data !== $block['data']) {
-                    $used[$type] = true;
-                }
-                $fields[$name][$i]['data'] = $this->fillBlocks($child, $data, $used, $depth + 1);
-            }
-        }
-        return $fields;
-    }
-
     public function __construct(
         private readonly ContentTypeRepository $types,
         private readonly ReferenceResolver $references,
@@ -68,8 +30,39 @@ final class DeliveryItemShaper
         /** null = asset fields never expand (hosts without the media library). */
         private readonly ?AssetExpander $assets = null,
         private readonly ?\Thallo\Contracts\ThemeBlocks\BlockDefaults $defaults = null,
-        private readonly ?\Thallo\Core\Content\Blocks\BlockTypeRepository $blocks = null,
+        // Kept for existing callers. The defaults service now walks the block schemas.
+        ?\Thallo\Core\Content\Blocks\BlockTypeRepository $blocks = null,
     ) {
+    }
+
+    public function defaultFingerprint(ExpandedTargets $expanded): string
+    {
+        return $this->defaults?->fingerprint($expanded->defaultTypes()) ?? '';
+    }
+
+    /** A JSON field that looks like a block is still JSON. */
+    private function fillBlocks(
+        ContentTypeSchema $schema,
+        array $fields,
+        ?ExpandedTargets $expanded,
+        ?FieldSelector $selection = null,
+    ): array {
+        $onUse = $expanded === null ? null : $expanded->usedDefault(...);
+        foreach ($schema->fields() as $field) {
+            $name = $field->name;
+            if (
+                $field->type !== 'blocks' || !is_array($fields[$name] ?? null) || !array_is_list($fields[$name])
+                || ($selection !== null && !$selection->requested($name))
+            ) {
+                continue;
+            }
+            foreach ($fields[$name] as $i => $block) {
+                if (is_string($block['type'] ?? null) && is_array($block['data'] ?? null)) {
+                    $fields[$name][$i]['data'] = $this->defaults->fill($block['type'], $block['data'], onUse: $onUse);
+                }
+            }
+        }
+        return $fields;
     }
 
     /**
@@ -119,6 +112,8 @@ final class DeliveryItemShaper
             2,
             $grantedScopes,
             $expanded,
+            $this->defaults === null ? null : fn (ContentTypeSchema $target, array $fields): array =>
+                $this->fillBlocks($target, $fields, $expanded),
         );
         if ($this->assets !== null && $expandAssets !== []) {
             $rows = $this->assets->expand($rows, $schema, $expandAssets, $expanded);
@@ -129,7 +124,6 @@ final class DeliveryItemShaper
         // Stripped HERE unconditionally — the empty-selector fast path below
         // returns rows without the allowlist projection, so relying on the
         // projection alone would leak them on bare requests.
-        $used = [];
         $selection = $narrow && !$selector->empty() ? $selector : null;
         foreach ($rows as $i => $row) {
             $fields = $row['fields'] ?? null;
@@ -142,12 +136,9 @@ final class DeliveryItemShaper
                 }
             }
             if ($this->defaults !== null) {
-                $fields = $this->fillBlocks($schema, $fields, $used, 1, $selection);
+                $fields = $this->fillBlocks($schema, $fields, $expanded, $selection);
             }
             $rows[$i]['fields'] = $fields;
-        }
-        if ($used !== [] && $expanded !== null) {
-            $expanded->defaults = $this->defaults->fingerprint(array_keys($used));
         }
 
         // `$narrow` is false for an expand-only request: the selector (which folds ?expand into the

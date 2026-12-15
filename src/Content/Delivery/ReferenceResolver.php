@@ -53,6 +53,7 @@ final class ReferenceResolver
      *        recursion so nested references are gated too.
      * @param ExpandedTargets|null $expanded records every target actually spliced (any depth)
      *        for Cache-Tag/ETag correctness (spec §4); null = no collection
+     * @param null|callable(ContentTypeSchema,array):array $shapeTarget Shape whole targets with their own schema.
      * @return list<array<string,mixed>> the rows with references spliced in
      */
     public function expand(
@@ -63,6 +64,7 @@ final class ReferenceResolver
         int $depth = 2,
         ?array $grantedScopes = null,
         ?ExpandedTargets $expanded = null,
+        ?callable $shapeTarget = null,
     ): array {
         if ($rootRows === [] || $depth <= 0) {
             return $rootRows;
@@ -81,7 +83,8 @@ final class ReferenceResolver
         }
 
         // 2) Batch-resolve the published versions in ONE query, gated by the caller's scopes.
-        $resolved = $this->repo->publishedByEntryUuids($targetUuids, $locale, $grantedScopes);
+        $schemas = $shapeTarget === null ? null : [];
+        $resolved = $this->repo->publishedByEntryUuids($targetUuids, $locale, $grantedScopes, $schemas);
 
         // A target is spliced into its parent whole, so its reserved `_` keys
         // (_presentation) would ride into the public payload. The root strip in
@@ -111,9 +114,17 @@ final class ReferenceResolver
                     $depth - 1,
                     $grantedScopes,
                     $expanded,
+                    $shapeTarget,
                 ),
                 array_keys($resolved)
             );
+        }
+
+        // A target has its own block slots, independent of the source's selector and schema.
+        if ($shapeTarget !== null) {
+            foreach ($resolved as $uuid => $row) {
+                $resolved[$uuid]['fields'] = $shapeTarget($schemas[$uuid], $row['fields']);
+            }
         }
 
         // 4) Splice resolved published `fields` back in place of each uuid.
