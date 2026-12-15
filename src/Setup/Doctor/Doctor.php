@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Setup\Doctor;
 
+use Thallo\Contracts\ThemeBlocks\ThemePartsStatus;
 use Dotenv\Dotenv;
 use Dotenv\Exception\InvalidFileException;
 use Glueful\Installer\ConnectionTester;
@@ -58,6 +59,7 @@ final class Doctor
         private readonly ?\Closure $environment = null,
         private readonly ?array $workspaceThemes = null,
         private readonly bool $updating = false,
+        private readonly ?ThemePartsStatus $parts = null,
     ) {
         $this->themes = new ThemeResolver(
             $basePath . '/themes',
@@ -517,6 +519,16 @@ final class Doctor
                 "Theme \"{$name}\" ({$from}) is served without part of its CSS. " . self::themeProblems($unread)
                     . ' Let the web server read it.' . $seeAll,
             )];
+        }
+        if ($inUse && $this->parts !== null) {
+            try {
+                $warning = $this->parts->partsWarning($dir, $name);
+            } catch (\Throwable) {
+                $warning = 'Could not check the blocks and starter pages.';
+            }
+            if ($warning !== null) {
+                return [$vocabulary, Check::warn($row, "Theme \"{$name}\" ({$from}). {$warning}{$seeAll}")];
+            }
         }
         // Nothing breaks, so it is not said of the theme the site only falls back to.
         if ($vocabulary->ignored() !== [] && $row === 'theme-vocabulary') {

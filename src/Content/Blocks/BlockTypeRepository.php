@@ -29,6 +29,15 @@ final class BlockTypeRepository
     /** @var array<string,array<string,mixed>>|null One snapshot for validation, drawing and defaults. */
     private ?array $rows = null;
     private string $workspace = '';
+    private ?array $validationRows = null;
+
+    /** An isolated catalogue for the page validator. Never seed a type just to check a theme. */
+    public function forValidation(array $rows): self
+    {
+        $copy = new self($this->db);
+        $copy->validationRows = $rows;
+        return $copy;
+    }
 
     public function __construct(
         private readonly Connection $db,
@@ -177,6 +186,9 @@ final class BlockTypeRepository
     /** @return list<array<string,mixed>> active first, then label */
     public function all(): array
     {
+        if ($this->validationRows !== null) {
+            return $this->validationRows;
+        }
         $out = [];
         foreach (
             $this->db->table('block_types')

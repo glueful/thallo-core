@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Setup\Console;
 
 use Thallo\Contracts\Capability\CapabilityRegistry;
+use Thallo\Contracts\ThemeBlocks\ThemePartsStatus;
 use Thallo\Core\Setup\Doctor\Check;
 use Thallo\Core\Setup\Doctor\Doctor;
 use Thallo\Core\Setup\Doctor\UndrawnBlocksCheck;
@@ -60,6 +61,7 @@ final class DoctorCommand extends BaseCommand
         // The Appearance page's theme wins over RENDER_THEME at runtime, so check that one when
         // the database can say what it is.
         if ($reachability?->status === Check::OK) {
+            $container = $this->getContext()->getContainer();
             $doctor = new Doctor(
                 $basePath,
                 PHP_VERSION,
@@ -67,6 +69,7 @@ final class DoctorCommand extends BaseCommand
                 storedTheme: $this->storedTheme(),
                 environment: $environment,
                 workspaceThemes: $this->workspaceThemes(),
+                parts: $container->has(ThemePartsStatus::class) ? $container->get(ThemePartsStatus::class) : null,
             );
         }
 
