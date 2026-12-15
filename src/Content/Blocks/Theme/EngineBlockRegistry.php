@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks\Theme;
 
 use Thallo\Contracts\ThemeBlocks\BlockRegistry;
+use Thallo\Contracts\ThemeBlocks\ThemeParts;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\StarterBlockTypes;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
@@ -17,7 +18,27 @@ final class EngineBlockRegistry implements BlockRegistry
     public function __construct(
         private readonly BlockTypeRepository $types,
         private readonly ?BlockTypeKind $starters = null,
+        private readonly ?ThemeBlockRepository $records = null,
+        private readonly ?ThemeBlockPlanner $planner = null,
+        private readonly ?ThemeBlockWriter $writer = null,
     ) {
+    }
+
+    public function knows(string $theme): bool
+    {
+        return ($this->records ?? throw new \LogicException('Missing theme block storage.'))->knows($theme);
+    }
+
+    public function plan(string $theme, ThemeParts $parts, bool $restoreDeclined, bool $restore = false): array
+    {
+        $planner = $this->planner ?? throw new \LogicException('Missing theme block planner.');
+        return $planner->plan($theme, $parts, $restoreDeclined, $restore, $this->reservedSlugs());
+    }
+
+    public function write(string $theme, ThemeParts $parts, array $plan): void
+    {
+        $writer = $this->writer ?? throw new \LogicException('Missing theme block writer.');
+        $writer->write($this, $theme, $parts, $plan);
     }
 
     public function assertFields(array $fields): array

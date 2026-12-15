@@ -7,6 +7,7 @@ namespace Thallo\Core\Content\Starter\Kinds;
 use Thallo\Core\Content\Blocks\StarterBlockTypeSync;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\StarterBlockTypes;
+use Thallo\Core\Content\Blocks\Theme\ThemeBlockRepository;
 use Thallo\Core\Content\Schema\SchemaParseException;
 use Thallo\Core\Content\Style\Conversion\ConversionTables;
 use Thallo\Core\Content\Starter\AbstractStarterKind;
@@ -33,6 +34,18 @@ final class BlockTypeKind extends AbstractStarterKind
         private readonly ?StarterBlockTypeRegistry $contributors = null,
         private readonly ?CapabilityRegistry $capabilities = null,
     ) {
+    }
+
+    /** @return list<string> Theme names must still be visible to the collision check. */
+    public function themeSlugs(): array
+    {
+        return (new ThemeBlockRepository($this->db))->introduced();
+    }
+
+    public function locateForAdoption(StarterDefinition $definition): ?array
+    {
+        return in_array($definition->definitionKey, $this->themeSlugs(), true)
+            ? null : parent::locateForAdoption($definition);
     }
 
     public function kind(): string
@@ -201,6 +214,9 @@ final class BlockTypeKind extends AbstractStarterKind
         string $rowKey,
         SeedContext $seed,
     ): void {
+        if (in_array($rowKey, $this->themeSlugs(), true)) {
+            return;
+        }
         $row = $this->blocks->findBySlug($rowKey)
             ?? throw new \RuntimeException("block type {$rowKey} not found");
         $payload = $definition->payload;
@@ -235,6 +251,9 @@ final class BlockTypeKind extends AbstractStarterKind
 
     public function rename(StarterDefinition $definition, string $oldKey): void
     {
+        if (in_array($oldKey, $this->themeSlugs(), true)) {
+            return;
+        }
         $this->db->table('block_types')->where('slug', '=', $oldKey)->update([
             'slug' => $definition->definitionKey,
             'updated_at' => gmdate('Y-m-d H:i:s'),

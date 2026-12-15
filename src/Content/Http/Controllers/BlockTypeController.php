@@ -10,6 +10,7 @@ use Thallo\Contracts\Style\BlockTemplateTargetCheck;
 use Thallo\Contracts\Style\StyleTargets;
 use Thallo\Core\Content\Blocks\BlockFactory;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
+use Thallo\Core\Content\Blocks\Theme\ThemeBlockRepository;
 use Thallo\Core\Content\Blocks\BlockTypeStylePaths;
 use Thallo\Core\Content\Blocks\CustomBlockStyle;
 use Thallo\Core\Content\Blocks\BlockUsageScanner;
@@ -46,6 +47,7 @@ final class BlockTypeController
         /** The renderer's word on a block's template; null when nothing renders (no render pack). */
         private readonly ?BlockTemplateTargetCheck $templateCheck = null,
         private readonly ?ContributedBlockTypeReconciler $reconciler = null,
+        private readonly ?ThemeBlockRepository $themeBlocks = null,
     ) {
     }
 
@@ -430,7 +432,11 @@ final class BlockTypeController
                 ['code' => 'BLOCK_TYPE_IN_USE', 'usage' => $usage],
             );
         }
-        $this->blockTypes->deleteBySlug($slug);
+        if ($this->themeBlocks !== null) {
+            $this->themeBlocks->decline($slug, $this->blockTypes);
+        } else {
+            $this->blockTypes->deleteBySlug($slug);
+        }
         return Response::success(['slug' => $slug], 'Block type deleted.');
     }
 }

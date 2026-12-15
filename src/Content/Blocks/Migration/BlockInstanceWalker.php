@@ -47,6 +47,17 @@ final class BlockInstanceWalker
         return array_keys($found);
     }
 
+    /** @return iterable<array{string,array}> Each declared block and its own values, including nested ones. */
+    public function instances(array $fields, ContentTypeSchema $schema, int $depth = 1): iterable
+    {
+        foreach ($this->blocksFieldNames($schema) as $name) {
+            foreach ($this->items($fields[$name] ?? null, $depth) as [$type, $data, $inner]) {
+                yield [$type, $data];
+                yield from $this->instances($data, $inner, $depth + 1);
+            }
+        }
+    }
+
     /**
      * The blob uuids in the asset fields of every block instance (nested, capped), read the way
      * the reference projection reads a top-level asset field.

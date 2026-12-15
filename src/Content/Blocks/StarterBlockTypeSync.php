@@ -44,9 +44,14 @@ final class StarterBlockTypeSync
         $synced = [];
         $unchanged = 0;
         $missing = [];
+        $protected = $this->kind->themeSlugs();
         foreach ($this->kind->definitions() as $starter) {
             $definition = $starter->payload;
             $slug = (string) $definition['slug'];
+            if (in_array($slug, $protected, true)) {
+                $unchanged++;
+                continue;
+            }
             $row = $this->blocks->findBySlug($slug);
             if ($row === null) {
                 $missing[] = $slug;

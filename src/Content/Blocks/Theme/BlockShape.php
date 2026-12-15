@@ -45,7 +45,19 @@ final readonly class BlockShape extends RecordedShape
         return $owners;
     }
 
-    /** Inverse of BlockDefinition::toArray(), with the fields still indexed by name. */
+    public static function fromRow(array $row, ?array $record): self
+    {
+        $row['fields'] = $row['schema'];
+        $shape = $record['shape'] ?? [];
+        return new self(
+            self::definition($row),
+            isset($shape['byThemes']) ? self::definition($shape['byThemes']) : null,
+            $record['set_by'] ?? [],
+            $shape['inactiveDefaults'] ?? [],
+        );
+    }
+
+    /** Rebuild a definition from the saved comparison point or a hydrated block type. */
     public static function definition(array $parts): BlockDefinition
     {
         return new BlockDefinition(

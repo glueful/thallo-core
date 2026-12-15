@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Thallo\Core\Setup\Doctor;
 
 use Glueful\Database\Connection;
+use Thallo\Contracts\ThemeBlocks\BlockRegistry;
+use Thallo\Core\Content\Blocks\Theme\ThemeBlockRepository;
 use Thallo\Contracts\Themes\UndrawnBlocks;
 use Thallo\Contracts\Themes\WorkspaceOutOfReach;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
@@ -32,6 +34,7 @@ final class UndrawnBlocksCheck
         private readonly BlockPlaceSearch $places,
         private readonly BlockTypeRepository $blockTypes,
         private readonly LossWorkspaces $workspaces,
+        private readonly ?BlockRegistry $registry = null,
     ) {
     }
 
@@ -39,6 +42,7 @@ final class UndrawnBlocksCheck
     public function run(float $seconds = 10.0): Check
     {
         $until = microtime(true) + $seconds;
+        $clashes = [];
         $found = $maybe = $unread = $inactive = $late = [];
         $isAll = true;
         $hasLooked = false;
@@ -52,7 +56,14 @@ final class UndrawnBlocksCheck
                 continue;
             }
             try {
-                $looked = $this->workspaces->in($uuid, fn (): ?array => $this->look($uuid, $until));
+                [$looked, $taken] = $this->workspaces->in($uuid, function () use ($uuid, $until): array {
+                    $owned = (new ThemeBlockRepository($this->db))->introduced();
+                    $taken = $owned === [] ? [] : array_intersect($owned, $this->registry?->reservedSlugs() ?? []);
+                    return [$this->look($uuid, $until), $taken];
+                });
+                if ($taken !== []) {
+                    $clashes[] = ($uuid === '' ? '' : "{$name}: ") . implode(', ', $taken);
+                }
             } catch (WorkspaceOutOfReach) {
                 $inactive[] = $name;
                 continue;
@@ -73,6 +84,10 @@ final class UndrawnBlocksCheck
         }
 
         $notes = [];
+        if ($clashes !== []) {
+            $notes[] = 'An extension declares these theme blocks too: ' . implode('; ', $clashes)
+                . '. The site kept the theme definitions.';
+        }
         if ($found !== []) {
             $notes[] = 'Published blocks the theme cannot show: ' . implode('; ', $found) . '.';
         }

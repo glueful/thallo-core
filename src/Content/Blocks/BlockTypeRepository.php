@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Blocks;
 
+use Thallo\Core\Content\Events\BlockTypeDefaultsChanged;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
 use Thallo\Core\Content\Schema\FieldDefinition;
 use Thallo\Contracts\Style\StyleCapabilities;
@@ -44,6 +45,7 @@ final class BlockTypeRepository
         private readonly ?\Glueful\Events\EventService $events = null,
         private readonly ?\Glueful\Extensions\Contracts\Tenancy\CurrentTenantResolver $tenants = null,
         private readonly ?\Glueful\Bootstrap\ApplicationContext $context = null,
+        private readonly ?\Glueful\Extensions\Contracts\Tenancy\TenantContextRunner $runner = null,
     ) {
     }
 
@@ -282,9 +284,16 @@ final class BlockTypeRepository
     {
         $this->resetSchemaMemo();
         if ($this->events !== null && BlockDefaultResolver::values($before) !== BlockDefaultResolver::values($after)) {
-            $this->db->afterCommit(fn () => $this->events->dispatch(
-                new \Thallo\Core\Content\Events\BlockTypeDefaultsChanged($slug)
-            ));
+            // One theme change can commit after leaving several workspaces. Purge in the one that wrote.
+            $workspace = $this->workspaceId();
+            $this->db->afterCommit(function () use ($workspace, $slug): void {
+                $send = fn () => $this->events->dispatch(new BlockTypeDefaultsChanged($slug));
+                if ($workspace !== '' && $workspace !== $this->workspaceId() && $this->runner !== null) {
+                    $this->runner->runAsTenant($workspace, $send);
+                } else {
+                    $send();
+                }
+            });
         }
     }
 
@@ -308,10 +317,15 @@ final class BlockTypeRepository
         $this->resetSchemaMemo();
     }
 
+    private function workspaceId(): string
+    {
+        return $this->context === null ? '' : ($this->tenants?->tenantUuid($this->context) ?? '');
+    }
+
     /** @return array<string,array<string,mixed>> */
     public function rowsBySlug(): array
     {
-        $workspace = $this->context === null ? '' : ($this->tenants?->tenantUuid($this->context) ?? '');
+        $workspace = $this->workspaceId();
         if ($workspace !== $this->workspace) {
             $this->resetSchemaMemo();
             $this->workspace = $workspace;
