@@ -228,8 +228,14 @@ final class BlockUpdateRules
 
         foreach (['enum', 'block_types'] as $key) {
             $values = $field[$key] ?? [];
-            if ($key === 'block_types' && ($values === [] || $this->now->byThemes === null)) {
-                continue;
+            if ($key === 'block_types') {
+                if ($values === []) {
+                    continue; // Unrestricted already.
+                }
+                if ($this->now->byThemes === null) {
+                    // Only append new choices. The site may have removed one from the earlier file.
+                    $values = [...$values, ...($old[$key] ?? [])];
+                }
             }
             foreach (array_diff($new[$key] ?? [], $values) as $value) {
                 if (in_array($value, $base[$key] ?? [], true)) {
