@@ -12,7 +12,14 @@ use Thallo\Core\Content\Schema\SchemaParseException;
 
 final class BlockUpdateRules
 {
-    /** @param list<string> $migratedAway */
+    /**
+     * For an update, $lastApplied is this theme's previous definition, or null on first meeting.
+     * For Restore, pass the restored definition as both $wanted and $lastApplied. Keep the live
+     * shape in $now and include fields migrated away since that version in $migratedAway.
+     * This treats the older file as a return, so later additions are safe to keep.
+     *
+     * @param list<string> $migratedAway
+     */
     public static function apply(
         BlockShape $now,
         BlockDefinition $wanted,
