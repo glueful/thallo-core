@@ -13,8 +13,8 @@ final class EngineBlockRegistry implements BlockRegistry
     {
     }
 
-    public function assertFields(array $fields): void
+    public function assertFields(array $fields): array
     {
-        $this->types->assertBlockSchema($fields);
+        return $this->types->assertBlockSchema($fields);
     }
 }
