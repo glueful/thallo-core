@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Blocks;
 
 use Thallo\Core\Content\Schema\ContentTypeSchema;
+use Thallo\Core\Content\Schema\FieldDefinition;
 use Thallo\Contracts\Style\StyleCapabilities;
 use Thallo\Contracts\Style\StyleTargets;
 use Thallo\Core\Content\Schema\SchemaParseException;
@@ -54,7 +55,7 @@ final class BlockTypeRepository
                 "block type slug '{$data['slug']}' must match [a-z][a-z0-9_-]{0,63}"
             );
         }
-        $this->assertBlockSchema($data['schema']);
+        $data['schema'] = $this->assertBlockSchema($data['schema']);
         $style = $this->assertStyleDeclaration($data);
         $now = gmdate('Y-m-d H:i:s');
         $uuid = Utils::generateNanoID();
@@ -197,7 +198,7 @@ final class BlockTypeRepository
         ?string $description,
         ?string $category = null,
     ): void {
-        $this->assertBlockSchema($schema);
+        $schema = $this->assertBlockSchema($schema);
         // Additive-only (block-migrations spec §1): removing a field (including the
         // remove+add shape of a rename) orphans stored instance keys, which the
         // cleaned payload then silently strips. Destructive edits go through the
@@ -243,7 +244,7 @@ final class BlockTypeRepository
      */
     public function applyMigratedSchema(string $uuid, array $schema): void
     {
-        $this->assertBlockSchema($schema);
+        $schema = $this->assertBlockSchema($schema);
         $current = $this->findByUuid($uuid);
         $this->db->table('block_types')->where('uuid', '=', $uuid)->update([
             'schema' => (string) json_encode(array_values($schema)),
@@ -331,11 +332,11 @@ final class BlockTypeRepository
         if ($this->schemas !== null) {
             return $this->schemas;
         }
-        $this->schemas = [];
+        $schemas = [];
         foreach ($rows as $row) {
-            $this->schemas[(string) $row['slug']] = ContentTypeSchema::fromArray($row['schema'], block: true);
+            $schemas[(string) $row['slug']] = ContentTypeSchema::fromArray($row['schema'], block: true);
         }
-        return $this->schemas;
+        return $this->schemas = $schemas;
     }
 
     /**
@@ -345,8 +346,9 @@ final class BlockTypeRepository
      * amendment (§A1) — the BlockDepth::MAX data cap replaced the schema-level ban.
      *
      * @param list<array<string,mixed>> $schema
+     * @return list<array<string,mixed>> Original pack metadata with canonical defaults.
      */
-    public function assertBlockSchema(array $schema): void
+    public function assertBlockSchema(array $schema): array
     {
         foreach ($schema as $field) {
             $name = is_string($field['name'] ?? null) ? $field['name'] : '?';
@@ -359,13 +361,31 @@ final class BlockTypeRepository
                 throw new SchemaParseException("block field '{$name}': block data is never filterable");
             }
         }
-        ContentTypeSchema::fromArray($schema, block: true); // full semantic validation (throws SchemaParseException)
+        $parsed = ContentTypeSchema::fromArray($schema, block: true);
+        foreach ($schema as $i => $field) {
+            if (isset($field['default'])) {
+                $schema[$i]['default'] = $parsed->field($field['name'])->default;
+            }
+        }
+        return $schema;
     }
 
     /** @param array<string,mixed> $row @return array<string,mixed> */
     private function hydrate(array $row): array
     {
         $row['schema'] = (array) json_decode((string) ($row['schema'] ?? '[]'), true);
+        // Older packs could store an ignored default. All readers, including the factory,
+        // must agree on which defaults are usable. Other schema errors still fail parsing.
+        foreach ($row['schema'] as $i => $field) {
+            if (!is_array($field) || !array_key_exists('default', $field)) {
+                continue;
+            }
+            try {
+                $row['schema'][$i]['default'] = FieldDefinition::fromArray($field, block: true)->default;
+            } catch (SchemaParseException) {
+                unset($row['schema'][$i]['default']);
+            }
+        }
         // Style declaration keys (spec §1.7): NULL stays null — undeclared means none.
         foreach (['style_capabilities', 'style_targets', 'flags', 'starter_content'] as $key) {
             $raw = $row[$key] ?? null;

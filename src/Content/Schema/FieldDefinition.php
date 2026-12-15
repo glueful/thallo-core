@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Schema;
 
 use Thallo\Contracts\Style\Vocabulary;
+use Thallo\Core\Content\Validation\FieldValidator;
 use Thallo\Contracts\Schema\FieldDescriptor;
 
 final class FieldDefinition implements FieldDescriptor
@@ -319,10 +320,12 @@ final class FieldDefinition implements FieldDescriptor
             max: $max,
             domain: $domain,
             label: $label === '' ? null : $label,
-            default: $raw['default'] ?? null,
+            default: $type === 'datetime' && is_string($raw['default'] ?? null)
+                ? FieldValidator::normalizeDatetime($raw['default'])
+                : ($raw['default'] ?? null),
         );
         if ($field->default !== null) {
-            $error = \Thallo\Core\Content\Validation\FieldValidator::defaultError($field);
+            $error = FieldValidator::defaultError($field);
             if ($error !== null) {
                 throw new SchemaParseException("field '{$name}': default {$error}");
             }
