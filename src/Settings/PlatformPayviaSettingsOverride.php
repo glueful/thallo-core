@@ -13,7 +13,7 @@ use Thallo\Contracts\Settings\SystemChannel;
  * settings seam, replacing the retired commerce-pack `SettingsStorePayviaOverride`.
  *
  * Gateway credentials are INSTALLATION-level infrastructure, not storefront content: the
- * `/webhooks/{gateway}` endpoint verifies signatures before any tenant context exists, and one
+ * `/payvia/webhooks/{gateway}` endpoint verifies signatures before any tenant context exists, and one
  * installation bills through one merchant account. Ownership therefore belongs to the app, over
  * the unscoped {@see SystemChannel}, and NOT to a capability-gated pack.
  *

@@ -284,14 +284,15 @@ final class PlatformPaymentsSettingsController
     }
 
     /**
-     * The absolute URL the merchant pastes into the gateway dashboard. Payvia's webhook route is
-     * root-mounted (`POST /webhooks/{gateway}`); the origin half comes from the ONE trusted origin
-     * authority ({@see CanonicalPublicOriginResolver} — never the request Host header).
+     * The absolute URL the merchant pastes into the gateway dashboard. Payvia mounts its webhook
+     * route at `POST /payvia/webhooks/{gateway}`, never under the API prefix; the origin
+     * half comes from the ONE trusted origin authority ({@see CanonicalPublicOriginResolver} —
+     * never the request Host header).
      */
     private function webhookUrl(string $id): ?string
     {
         try {
-            return $this->origins->currentOrigin($this->context) . '/webhooks/' . rawurlencode($id);
+            return $this->origins->currentOrigin($this->context) . '/payvia/webhooks/' . rawurlencode($id);
         } catch (\Throwable) {
             return null;
         }
