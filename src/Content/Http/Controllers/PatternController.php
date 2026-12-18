@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Http\Controllers;
 
+use Glueful\Bootstrap\ApplicationContext;
 use Glueful\Http\Response;
 use Glueful\Routing\Attributes\ApiOperation;
 use Glueful\Routing\Attributes\ApiResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Thallo\Core\Content\Http\DTOs\Responses\Patterns\PatternListData;
+use Thallo\Core\Content\Http\DTOs\Responses\Patterns\StarterPageData;
 use Thallo\Core\Content\Patterns\PatternLibrary;
+use Thallo\Core\Content\Patterns\StarterPageInserter;
+use Thallo\Core\Content\Patterns\StarterPageNotReady;
 
 /**
  * The section and page library, for the designer's Blocks tab. Read-only: a pattern is a tree of
@@ -18,8 +22,13 @@ use Thallo\Core\Content\Patterns\PatternLibrary;
  */
 final class PatternController
 {
-    public function __construct(private readonly PatternLibrary $library)
-    {
+    /** @param ?\Closure(Request): bool $mayUpload whether the user may put a picture into the media library */
+    public function __construct(
+        private readonly PatternLibrary $library,
+        private readonly ?StarterPageInserter $starterPages = null,
+        private readonly ?ApplicationContext $context = null,
+        private readonly ?\Closure $mayUpload = null,
+    ) {
     }
 
     #[ApiOperation(
@@ -46,5 +55,42 @@ final class PatternController
             return Response::validation(['surface' => $e->getMessage()]);
         }
         return Response::success(['patterns' => $patterns], 'Patterns retrieved.');
+    }
+
+    #[ApiOperation(
+        summary: 'Get a starter page of the theme, ready to insert',
+        tags: ['Thallo Admin'],
+        description: 'For a library entry with `insert` true: the page of the theme in effect, its pictures '
+            . 'copied into the media library (once per workspace, by their content) and its blocks checked as a '
+            . 'page save checks them. Answers the blocks without ids, the page\'s `placeholders`, and '
+            . '`without_pictures` when the user may not upload, so the pictures were left out. Makes no entry. '
+            . 'When a picture cannot be copied nothing is given, and a second try uses what was copied.',
+    )]
+    #[ApiResponse(
+        200,
+        schema: StarterPageData::class,
+        description: 'The blocks, their placeholders, and whether the pictures were left out.',
+    )]
+    #[ApiResponse(404, description: 'No such page in the library of this workspace.')]
+    #[ApiResponse(422, description: 'The page would not save on this site; nothing was given.')]
+    #[ApiResponse(503, description: 'A picture could not be copied; nothing was given. Try again.')]
+    public function insert(Request $request, string $slug): Response
+    {
+        if ($this->starterPages === null) {
+            return Response::notFound('No such starter page.');
+        }
+        $mayUpload = $this->mayUpload !== null
+            ? ($this->mayUpload)($request)
+            : $this->context === null || (bool) config($this->context, 'uploads.enabled', true);
+        $user = $request->attributes->get('user');
+        $user = is_array($user) && is_string($user['uuid'] ?? null) ? $user['uuid'] : null;
+        try {
+            $page = $this->starterPages->insert($slug, $mayUpload, $user);
+        } catch (StarterPageNotReady $e) {
+            return Response::error($e->getMessage(), $e->status);
+        }
+        return $page === null
+            ? Response::notFound('No such starter page.')
+            : Response::success($page, 'Starter page ready.');
     }
 }

@@ -8,6 +8,7 @@ use Thallo\Contracts\Layouts\LayoutSurfaceRegistry;
 use Thallo\Contracts\Patterns\LayoutSection;
 use Thallo\Contracts\Patterns\LayoutTemplate;
 use Thallo\Contracts\Patterns\PatternContributorRegistry;
+use Thallo\Contracts\ThemeBlocks\StarterPage;
 use Thallo\Core\Content\Blocks\BlockFactory;
 use Thallo\Core\Content\Layouts\LayoutSaver;
 use Thallo\Core\Content\Layouts\LayoutValidator;
@@ -53,6 +54,8 @@ final class PatternLibrary
         private readonly ?LayoutValidator $layouts = null,
         /** The target's type, whose schema a layout pattern is built from. */
         private readonly ?ContentTypeRepository $types = null,
+        /** The starter pages of the theme in effect: listed after the packs' pages. */
+        private readonly ?ThemePages $themePages = null,
     ) {
     }
 
@@ -130,7 +133,75 @@ final class PatternLibrary
                 ...self::place($page['region'] ?? null),
             ];
         }
-        return [...array_values($sections), ...$pages, ...$this->savedSections()];
+        return [...array_values($sections), ...$pages, ...$this->themePageEntries(), ...$this->savedSections()];
+    }
+
+    /**
+     * A starter page of the theme in effect, resolved and checked as the library offers it, with each picture
+     * still `{"theme_asset": …}`; null where the library does not offer it.
+     *
+     * @return array<string,mixed>|null
+     */
+    public function themePage(string $slug): ?array
+    {
+        $page = $this->themePages?->find($slug);
+        if ($page === null) {
+            return null;
+        }
+        $this->made = [];
+        return $this->themeEntry($slug, $page);
+    }
+
+    /**
+     * The theme's starter pages, each with `insert` true: the editor asks for one ready to use
+     * ({@see StarterPageInserter}), so the blocks here are for showing it, with no pictures.
+     *
+     * @return list<array<string,mixed>>
+     */
+    private function themePageEntries(): array
+    {
+        $out = [];
+        foreach ($this->themePages?->pages() ?? [] as ['slug' => $slug, 'page' => $page]) {
+            try {
+                $entry = $this->themeEntry($slug, $page);
+            } catch (\Throwable $e) {
+                // Nothing in a theme's files may stop the library loading.
+                $this->themePages?->leftOut($slug, ['page' => $e->getMessage()]);
+                continue;
+            }
+            if ($entry !== null) {
+                $entry['blocks'] = ThemePages::withMedia($entry['blocks'], static fn (): ?string => null);
+                $out[] = $entry;
+            }
+        }
+        return $out;
+    }
+
+    /** @return array<string,mixed>|null null when a block is of a type this site cannot use, or a save refuses it */
+    private function themeEntry(string $slug, StarterPage $page): ?array
+    {
+        $blocks = $this->resolveAll($page->blocks);
+        if ($blocks === null || $this->themePages === null) {
+            return null;
+        }
+        [, $errors] = $this->themePages->check(ThemePages::withMedia($blocks, static fn (): ?string => null));
+        if ($errors !== []) {
+            $this->themePages->leftOut($slug, $errors);
+            return null;
+        }
+        return [
+            'slug' => $slug,
+            'kind' => 'page',
+            'label' => $page->label,
+            'category' => $page->category,
+            'description' => $page->description,
+            'requires' => null,
+            'blocks' => $blocks,
+            ...self::place(null),
+            'insert' => true,
+            'placeholders' => $page->placeholders,
+            'preview' => $this->themePages->previewUrl($page),
+        ];
     }
 
     /**
@@ -170,7 +241,7 @@ final class PatternLibrary
                 'slug' => $section->slug, 'kind' => 'section', 'label' => $section->label,
                 'category' => $section->category, 'description' => $section->description, 'requires' => null,
                 'blocks' => $checked['blocks'], 'scope' => 'layout', 'region' => null, 'surface' => $surface,
-                'settings' => null, 'field_labels' => null, 'saved' => false, 'id' => null,
+                'settings' => null, 'field_labels' => null, 'saved' => false, 'id' => null, ...self::NOT_A_THEME_PAGE,
             ];
         }
         foreach ($templates as $template) {
@@ -190,7 +261,7 @@ final class PatternLibrary
                 'description' => $template->description, 'requires' => null,
                 'blocks' => self::withoutIds($clean['blocks']), 'scope' => 'layout', 'region' => null,
                 'surface' => $surface, 'settings' => $clean['settings'], 'field_labels' => null, 'saved' => false,
-                'id' => null,
+                'id' => null, ...self::NOT_A_THEME_PAGE,
             ];
         }
         foreach ($this->saved?->all() ?? [] as $saved) {
@@ -286,12 +357,15 @@ final class PatternLibrary
         return $blocks;
     }
 
-    /** @return array{scope: string, region: ?string, surface: null, settings: null, field_labels: null, saved: false, id: null} */
+    /** What every entry but a theme's starter page says of the keys only such a page fills in. */
+    private const NOT_A_THEME_PAGE = ['insert' => false, 'placeholders' => null, 'preview' => null];
+
+    /** @return array<string,mixed> scope, region, and the keys that only some entries fill in */
     private static function place(?string $region): array
     {
         return [
             'scope' => $region === null ? 'page' : 'region', 'region' => $region, 'surface' => null,
-            'settings' => null, 'field_labels' => null, 'saved' => false, 'id' => null,
+            'settings' => null, 'field_labels' => null, 'saved' => false, 'id' => null, ...self::NOT_A_THEME_PAGE,
         ];
     }
 
@@ -344,6 +418,7 @@ final class PatternLibrary
             'field_labels' => $row['field_labels'] ?? null,
             'saved' => true,
             'id' => $row['id'],
+            ...self::NOT_A_THEME_PAGE,
         ];
     }
 

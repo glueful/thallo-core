@@ -839,6 +839,18 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => true,
                 'autowire' => true,
             ],
+            // A theme's starter pages (theme blocks and pages design, Starter pages): those of the theme in
+            // effect, when the render pack says which that is.
+            \Thallo\Core\Content\Patterns\ThemePages::class => [
+                'class' => \Thallo\Core\Content\Patterns\ThemePages::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
+            \Thallo\Core\Content\Patterns\StarterPageInserter::class => [
+                'class' => \Thallo\Core\Content\Patterns\StarterPageInserter::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
             // Sections and templates design §3.1: packs push their page patterns here; slugs are
             // unique across core and every pack, and templates name only page sections.
             \Thallo\Contracts\Patterns\PatternContributorRegistry::class => [

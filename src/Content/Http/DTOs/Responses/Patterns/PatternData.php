@@ -47,6 +47,19 @@ final class PatternData implements ResponseData
         public readonly bool $saved,
         /** A saved section's id, for renaming and deleting it; null for a shipped pattern. */
         public readonly ?string $id,
+        /**
+         * True only for a starter page of the theme (slug `theme:{theme}:{name}`): the editor asks
+         * `POST /patterns/{slug}/insert` for it ready to use. Its `blocks` here have no pictures.
+         */
+        public readonly bool $insert = false,
+        /**
+         * @var list<array{at:list<string|int>,kind:string,label:string}>|null Only on a theme's starter page:
+         * what its author left for the site to fill in, by its path in `blocks`, its kind (`link`, `image`,
+         * `file`, `product`, `category`, `reference`, `font`) and a short label.
+         */
+        public readonly ?array $placeholders = null,
+        /** Only on a theme's starter page: the address of its picture for the card; null when it has none. */
+        public readonly ?string $preview = null,
     ) {
     }
 }
