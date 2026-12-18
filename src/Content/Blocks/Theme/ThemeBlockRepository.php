@@ -18,6 +18,9 @@ final readonly class ThemeBlockRepository
 
     public function knows(string $theme): bool
     {
+        if (!$this->ready()) {
+            return false;
+        }
         return $this->db->table('theme_blocks')->where('theme', '=', strtolower($theme))->first() !== null;
     }
 
@@ -85,7 +88,6 @@ final readonly class ThemeBlockRepository
         return $by;
     }
 
-    /** @return list<string> */
     /** @return list<string> the blocks this theme brought to this workspace that the site has not deleted */
     public function kept(string $theme): array
     {
@@ -94,8 +96,12 @@ final readonly class ThemeBlockRepository
         return array_values(array_column($rows, 'slug'));
     }
 
+    /** @return list<string> */
     public function introduced(): array
     {
+        if (!$this->ready()) {
+            return [];
+        }
         $rows = $this->db->table('theme_blocks')->where('introduced', '=', true)
             ->where('declined', '=', false)->select(['slug'])->get();
         return array_values(array_unique(array_column($rows, 'slug')));
@@ -126,12 +132,25 @@ final readonly class ThemeBlockRepository
 
     public function decline(string $slug, BlockTypeRepository $types): void
     {
+        if (!$this->ready()) {
+            $types->deleteBySlug($slug); // no theme brought anything yet
+            return;
+        }
         $this->db->transaction(function () use ($slug, $types): void {
             $this->lock([$slug]);
             $this->db->table('theme_blocks')->where('slug', '=', $slug)->update(['declined' => 1]);
             $this->db->table('theme_block_shapes')->where('slug', '=', $slug)->delete();
             $types->deleteBySlug($slug);
         });
+    }
+
+    /**
+     * Between a code deploy and the migration that adds these tables, nothing is known and a delete is plain.
+     * A failed query would abort the caller's transaction on PostgreSQL, so this asks the schema instead.
+     */
+    private function ready(): bool
+    {
+        return $this->db->getSchemaBuilder()->hasTable('theme_blocks');
     }
 
     public function remember(string $theme, BlockDefinition $wanted, BlockShape $shape, bool $created): void

@@ -39,7 +39,7 @@ final readonly class ThemeBlockPlanner
         $mark = hash_init('sha256');
         hash_update($mark, serialize([$theme, $parts, $restoreDeclined, $restore]));
         foreach ($parts->problems as $problem) {
-            $conflicts[] = new BlockConflict($problem['file'], null, $problem['message'], false);
+            $conflicts[] = new BlockConflict($problem['file'], null, $problem['message'], false, false);
         }
         foreach ($parts->blocks as $slug => $wanted) {
             $record = $wanted->slug === $slug ? $this->records->record($theme, $slug) : null;
@@ -50,7 +50,13 @@ final readonly class ThemeBlockPlanner
                     hash_update($mark, serialize(['reserved', $slug, $record]));
                     continue;
                 }
-                $conflicts[] = new BlockConflict($slug, null, "{$slug} is reserved by Thallo or an extension.", false);
+                $conflicts[] = new BlockConflict(
+                    $slug,
+                    null,
+                    "{$slug} is reserved by Thallo or an extension.",
+                    false,
+                    false,
+                );
                 continue;
             }
             $shape = $this->records->shape($slug);

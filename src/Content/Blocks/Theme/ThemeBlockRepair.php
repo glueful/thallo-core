@@ -39,6 +39,8 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
     private const RECHECK = 3600;
     public const SOLVE = 'Change or delete this block in Settings › Block types, or choose another theme on the '
         . 'Appearance page.';
+    public const SOLVE_THEME = "Ask the theme's maker for a version that fixes this, or choose another theme on the "
+        . 'Appearance page.';
 
     public function __construct(
         private readonly ApplicationContext $context,
@@ -292,7 +294,7 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
                 return $this->remembered(new RepairResult($theme, waiting: true), $digest, $dryRun);
             }
         }
-        $conflicts = array_map(self::conflict(...), $plan->result['conflicts']);
+        $conflicts = array_map(self::describe(...), $plan->result['conflicts']);
         $added = $changed = [];
         foreach ($plan->result['plans'] as $block) {
             $slug = $block->stored->slug;
@@ -373,12 +375,31 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
         );
     }
 
-    /** @return array{block:string,with:string,why:string,solve:string} */
-    private static function conflict(BlockConflict $conflict): array
+    /** @return array{block: string, with: string, why: string, solve: string, site: bool} as the banner shows it */
+    public static function describe(BlockConflict $conflict): array
     {
+        if (!$conflict->siteBlock) {
+            // A block's slug, or the theme's file that could not be read.
+            $with = preg_match('/\A[a-z][a-z0-9_-]*\z/', $conflict->block) === 1
+                ? "The theme's {$conflict->block} block"
+                : "The theme's {$conflict->block}";
+            return [
+                'block' => $conflict->block,
+                'with' => $with,
+                'why' => $conflict->why,
+                'solve' => self::SOLVE_THEME,
+                'site' => false,
+            ];
+        }
         $with = $conflict->field === null
             ? "This site's {$conflict->block} block"
             : "The field {$conflict->field} of this site's {$conflict->block} block";
-        return ['block' => $conflict->block, 'with' => $with, 'why' => $conflict->why, 'solve' => self::SOLVE];
+        return [
+            'block' => $conflict->block,
+            'with' => $with,
+            'why' => $conflict->why,
+            'solve' => self::SOLVE,
+            'site' => true,
+        ];
     }
 }
