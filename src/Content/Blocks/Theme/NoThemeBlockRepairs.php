@@ -29,7 +29,12 @@ final class NoThemeBlockRepairs implements ThemeBlockRepairs
 
     public function everywhere(?string $theme = null, bool $restoreDeleted = false, bool $dryRun = false): array
     {
-        return [];
+        return $this->failed('');
+    }
+
+    public function everywhereIfChanged(): array
+    {
+        return $this->failed('');
     }
 
     public function ifChanged(): RepairResult
@@ -49,7 +54,18 @@ final class NoThemeBlockRepairs implements ThemeBlockRepairs
 
     public function statusEverywhere(): array
     {
-        return [];
+        return $this->failed('This site');
+    }
+
+    /**
+     * Without the render pack there is nothing to say. A service that could not be built says why where somebody
+     * looks (provision, the doctor) rather than skipping the repair in silence.
+     *
+     * @return array<string,RepairResult>
+     */
+    private function failed(string $key): array
+    {
+        return $this->why === '' ? [] : [$key => new RepairResult('', 'failed', error: $this->why)];
     }
 
     private function why(): string

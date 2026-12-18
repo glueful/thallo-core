@@ -86,6 +86,14 @@ final readonly class ThemeBlockRepository
     }
 
     /** @return list<string> */
+    /** @return list<string> the blocks this theme brought to this workspace that the site has not deleted */
+    public function kept(string $theme): array
+    {
+        $rows = $this->db->table('theme_blocks')->where('theme', '=', strtolower($theme))
+            ->where('declined', '=', false)->select(['slug'])->get();
+        return array_values(array_column($rows, 'slug'));
+    }
+
     public function introduced(): array
     {
         $rows = $this->db->table('theme_blocks')->where('introduced', '=', true)

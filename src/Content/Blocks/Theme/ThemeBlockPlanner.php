@@ -42,11 +42,17 @@ final readonly class ThemeBlockPlanner
             $conflicts[] = new BlockConflict($problem['file'], null, $problem['message'], false);
         }
         foreach ($parts->blocks as $slug => $wanted) {
+            $record = $wanted->slug === $slug ? $this->records->record($theme, $slug) : null;
             if ($wanted->slug !== $slug || in_array($slug, $reserved, true)) {
+                // An extension that came later with a slug this theme brought here leaves the stored block as it
+                // is (spec: "not touched"; the doctor names the clash). The theme keeps its other blocks.
+                if ($wanted->slug === $slug && $record !== null && !$record['declined']) {
+                    hash_update($mark, serialize(['reserved', $slug, $record]));
+                    continue;
+                }
                 $conflicts[] = new BlockConflict($slug, null, "{$slug} is reserved by Thallo or an extension.", false);
                 continue;
             }
-            $record = $this->records->record($theme, $slug);
             $shape = $this->records->shape($slug);
             $row = $this->types->findBySlug($slug);
             hash_update($mark, serialize([$record, $shape, $row]));

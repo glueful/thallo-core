@@ -35,6 +35,8 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
     private const SURFACE = 'theme blocks';
     private const TTL = 7 * 86400;
     private const RETRY = 60;
+    /** The schedule trusts a settled record this long; then it looks at the tables again. */
+    private const RECHECK = 3600;
     public const SOLVE = 'Change or delete this block in Settings › Block types, or choose another theme on the '
         . 'Appearance page.';
 
@@ -61,6 +63,12 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
 
     public function ifChanged(): RepairResult
     {
+        return $this->changedSince(null);
+    }
+
+    /** @param ?int $maxAge seconds a settled record is trusted; null = until something changes */
+    private function changedSince(?int $maxAge): RepairResult
+    {
         $theme = '';
         try {
             $theme = $this->inEffect();
@@ -69,6 +77,7 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
                 is_array($last) && ($last['theme'] ?? null) === $theme
                 && ($last['digest'] ?? null) === $this->choices->digest($theme)
                 && self::settled($last)
+                && ($maxAge === null || time() - (int) ($last['looked_at'] ?? 0) < $maxAge)
             ) {
                 return new RepairResult($theme, 'unchanged');
             }
@@ -94,7 +103,25 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
         }
     }
 
+    public function everywhereIfChanged(): array
+    {
+        return $this->eachActive(fn (): RepairResult => $this->changedSince(self::RECHECK));
+    }
+
     public function everywhere(?string $theme = null, bool $restoreDeleted = false, bool $dryRun = false): array
+    {
+        return $this->eachActive(
+            fn (): ?RepairResult => $theme !== null && strtolower($this->inEffect()) !== strtolower($theme)
+                ? null
+                : $this->attempt($theme, $restoreDeleted, $dryRun),
+        );
+    }
+
+    /**
+     * @param \Closure(): ?RepairResult $work in each active workspace, with its settings read afresh
+     * @return array<string,RepairResult>
+     */
+    private function eachActive(\Closure $work): array
     {
         try {
             $workspaces = $this->workspaces->workspaces();
@@ -108,13 +135,10 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
             }
             $uuid = $workspace['uuid'];
             try {
-                $result = $this->within($uuid, function () use ($theme, $restoreDeleted, $dryRun): ?RepairResult {
+                $result = $this->within($uuid, function () use ($work): ?RepairResult {
                     $this->settings->clearCache();
                     try {
-                        if ($theme !== null && strtolower($this->inEffect()) !== strtolower($theme)) {
-                            return null;
-                        }
-                        return $this->attempt($theme, $restoreDeleted, $dryRun);
+                        return $work();
                     } finally {
                         $this->settings->clearCache();
                     }
@@ -136,7 +160,16 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
         } catch (\Throwable) {
             return [];
         }
-        return is_array($last) && is_array($last['conflicts'] ?? null) ? $last['conflicts'] : [];
+        if (!is_array($last) || !is_array($last['conflicts'] ?? null) || $last['conflicts'] === []) {
+            return [];
+        }
+        try {
+            // Another theme chosen since solves it: no repair needed to say so.
+            $theme = strtolower((string) ($last['theme'] ?? ''));
+            return $theme === strtolower($this->inEffect()) ? $last['conflicts'] : [];
+        } catch (\Throwable) {
+            return $last['conflicts'];
+        }
     }
 
     public function last(): ?RepairResult
@@ -151,13 +184,21 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
 
     public function statusEverywhere(): array
     {
+        try {
+            $workspaces = $this->workspaces->workspaces();
+        } catch (\Throwable $e) {
+            return ['This site' => new RepairResult('', 'failed', error: $e->getMessage())];
+        }
         $found = [];
-        foreach ($this->workspaces->workspaces() as $workspace) {
+        foreach ($workspaces as $workspace) {
             if (!$workspace['active']) {
                 continue;
             }
             $uuid = $workspace['uuid'];
             $label = $uuid === '' ? 'This site' : (string) $workspace['name'];
+            if (isset($found[$label])) {
+                $label .= $uuid === '' ? ' (' . (count($found) + 1) . ')' : " ({$uuid})";
+            }
             try {
                 $found[$label] = $this->within($uuid, function (): RepairResult {
                     $this->settings->clearCache();
@@ -226,9 +267,12 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
                     }
                 },
             );
-        } catch (ThemeChangeBusy | ThemeChangeLockUnavailable) {
+        } catch (ThemeChangeBusy) {
             // Somebody is changing the themes: the next run sees it.
             return $this->remembered(new RepairResult($theme, 'busy'), $digest, $dryRun);
+        } catch (ThemeChangeLockUnavailable $e) {
+            // Not somebody else's change: on a host that never gives a second connection it never repairs.
+            return $this->remembered(new RepairResult($theme, 'failed', error: $e->getMessage()), $digest, $dryRun);
         } catch (\Throwable $e) {
             return $this->remembered(new RepairResult($theme, 'failed', error: $e->getMessage()), $digest, $dryRun);
         }
@@ -281,15 +325,24 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
             return $result;
         }
         try {
+            $conflicts = $result->conflicts;
+            if ($result->skipped !== null) {
+                // A look that could not finish learned nothing: what the last one found for this theme stays.
+                $last = $this->cache->get($this->key());
+                if (is_array($last) && ($last['theme'] ?? null) === $result->theme) {
+                    $conflicts = is_array($last['conflicts'] ?? null) ? $last['conflicts'] : [];
+                }
+            }
             $this->cache->set($this->key(), [
                 'theme' => $result->theme,
                 'digest' => $digest,
                 'applied_at' => gmdate('Y-m-d H:i:s'),
+                'looked_at' => time(),
                 'retry_at' => $result->skipped !== null || $result->waiting ? time() + self::RETRY : null,
                 'skipped' => $result->skipped,
                 'waiting' => $result->waiting,
                 'error' => $result->error,
-                'conflicts' => $result->conflicts,
+                'conflicts' => $conflicts,
             ], self::TTL);
         } catch (\Throwable) {
             // The cache is a convenience: the next run plans again.
@@ -300,11 +353,11 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
     /** @param array<string,mixed> $last */
     private static function settled(array $last): bool
     {
-        if (($last['conflicts'] ?? []) !== []) {
-            return false; // the block list looks again, where it is solved
-        }
         $retryAt = $last['retry_at'] ?? null;
-        return $retryAt === null || time() < (int) $retryAt;
+        if ($retryAt !== null) {
+            return time() < (int) $retryAt;
+        }
+        return ($last['conflicts'] ?? []) === []; // with a conflict, the block list looks again, where it is solved
     }
 
     /** @param array<string,mixed> $last */

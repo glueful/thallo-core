@@ -60,9 +60,18 @@ final class EngineBlockRegistry implements BlockRegistry
             : array_column($this->starters->definitions(), 'payload');
     }
 
-    public function reservedSlugs(): array
+    public function reservedSlugs(?string $theme = null): array
     {
-        return [...array_column($this->rows(), 'slug'), ...($this->starters?->hiddenSlugs() ?? [])];
+        $reserved = [...array_column($this->rows(), 'slug'), ...($this->starters?->hiddenSlugs() ?? [])];
+        if ($theme === null || $this->records === null) {
+            return $reserved;
+        }
+        try {
+            $kept = $this->records->kept($theme);
+        } catch (\Throwable) {
+            return $reserved; // before the tables are there, during an upgrade: no theme has brought any
+        }
+        return array_values(array_diff($reserved, $kept));
     }
 
     public function pageValidator(array $blocks): \Closure

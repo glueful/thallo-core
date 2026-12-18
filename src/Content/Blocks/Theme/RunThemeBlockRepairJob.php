@@ -11,7 +11,8 @@ use Thallo\Contracts\Themes\ThemeChangeLock;
 
 /**
  * The recurring `theme_blocks` task ({@see ThemeBlocksScheduleStep}): settles a theme version that waits, then
- * repairs the theme blocks of every active workspace. It never fails: what it could not do, the next run does.
+ * repairs the theme blocks of every active workspace where something changed, and every hour regardless. It
+ * never fails: what it could not do, the next run does.
  */
 final class RunThemeBlockRepairJob extends Job
 {
@@ -37,6 +38,6 @@ final class RunThemeBlockRepairJob extends Job
         } catch (\Throwable) {
             // busy, unavailable, or not to be settled yet: the next run tries again
         }
-        ($this->repairs ?? $container->get(ThemeBlockRepairs::class))->everywhere();
+        ($this->repairs ?? $container->get(ThemeBlockRepairs::class))->everywhereIfChanged();
     }
 }
