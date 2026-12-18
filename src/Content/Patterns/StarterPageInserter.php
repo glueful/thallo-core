@@ -76,10 +76,36 @@ final class StarterPageInserter
                 )) . '.', 422);
         }
         return [
-            'blocks' => $blocks,
+            'blocks' => self::dataAsObjects($blocks),
             'placeholders' => $entry['placeholders'],
             'without_pictures' => !$mayUpload && $paths !== [],
         ];
+    }
+
+    /**
+     * A block whose every field was left out (a picture not copied) still answers its data as an object:
+     * an empty PHP array would be a JSON list, and the editor reads a block's fields by name.
+     *
+     * @param list<mixed> $blocks
+     * @return list<mixed>
+     */
+    private static function dataAsObjects(array $blocks): array
+    {
+        foreach ($blocks as $i => $block) {
+            if (!is_array($block) || !array_key_exists('data', $block) || !is_array($block['data'])) {
+                continue;
+            }
+            foreach ($block['data'] as $field => $value) {
+                // Blocks inside, recognised as the theme check recognises them (PageFile).
+                $blocksInside = is_array($value) && array_is_list($value)
+                    && isset($value[0]['type'], $value[0]['data']);
+                if ($blocksInside) {
+                    $block['data'][$field] = self::dataAsObjects($value);
+                }
+            }
+            $blocks[$i]['data'] = $block['data'] === [] ? new \stdClass() : $block['data'];
+        }
+        return $blocks;
     }
 
     /**
