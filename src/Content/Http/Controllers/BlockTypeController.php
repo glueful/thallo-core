@@ -70,29 +70,42 @@ final class BlockTypeController
             $facts[(string) $row['slug']] = ['theme' => null, 'offered' => true];
         }
         try {
-            $by = $this->themeBlocks?->introducedBy() ?? [];
+            $by = $this->themeBlocks?->introducedBy(array_keys($facts)) ?? [];
+            $shapes = $this->themeBlocks?->shapes(array_keys($by)) ?? [];
         } catch (\Throwable) {
             return $facts; // before the tables are there, during an upgrade: the list must still load
         }
-        $by = array_intersect_key($by, $facts);
-        if ($by === []) {
+        $themed = [];
+        foreach ($rows as $row) {
+            $slug = (string) $row['slug'];
+            try {
+                $shape = isset($by[$slug], $shapes[$slug]) ? BlockShape::fromRow($row, $shapes[$slug]) : null;
+            } catch (\Throwable) {
+                $shape = null;
+            }
+            // Without what the themes set, the block is the site's, whatever a record says.
+            if ($shape?->byThemes !== null) {
+                $themed[$slug] = $shape;
+            }
+        }
+        if ($themed === []) {
             return $facts;
         }
         try {
-            $drawn = $this->offer?->drawnAmong(array_keys($by)) ?? array_keys($by);
+            $drawn = $this->offer?->drawnAmong(array_keys($themed)) ?? array_keys($themed);
         } catch (\Throwable) {
-            $drawn = array_keys($by); // a failing check hides nothing
+            $drawn = array_keys($themed); // a failing check hides nothing
         }
         $labels = [];
-        foreach ($rows as $row) {
-            $slug = (string) $row['slug'];
-            $theme = $by[$slug] ?? null;
-            if ($theme === null) {
-                continue;
-            }
+        foreach ($themed as $slug => $shape) {
+            $theme = $by[$slug];
             $labels[$theme] ??= $this->themeLabel($theme);
             $facts[$slug] = [
-                'theme' => ['name' => $theme, 'label' => $labels[$theme], 'changed_here' => $this->isChangedHere($row)],
+                'theme' => [
+                    'name' => $theme,
+                    'label' => $labels[$theme],
+                    'changed_here' => self::isChangedHere($shape),
+                ],
                 'offered' => in_array($slug, $drawn, true),
             ];
         }
@@ -108,15 +121,29 @@ final class BlockTypeController
         }
     }
 
-    /** Whether the row differs from the shape the themes last gave it: every way of changing it counts. */
-    private function isChangedHere(array $row): bool
+    /**
+     * Whether the row differs from what the themes last set. A part counts as
+     * {@see \Thallo\Core\Content\Blocks\Theme\BlockUpdateRules} counts it: a key that is missing is the same as
+     * one that is empty, as an admin save writes every key of a field.
+     */
+    private static function isChangedHere(BlockShape $shape): bool
     {
-        try {
-            $now = BlockShape::fromRow($row, $this->themeBlocks?->shape((string) $row['slug']));
-        } catch (\Throwable) {
-            return false;
+        return self::meaning($shape->stored->toArray()) !== self::meaning((array) $shape->byThemes?->toArray());
+    }
+
+    private static function meaning(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
         }
-        return $now->byThemes !== null && $now->stored->toArray() !== $now->byThemes->toArray();
+        $meant = [];
+        foreach ($value as $key => $part) {
+            $part = self::meaning($part);
+            if (is_int($key) || !in_array($part, [null, false, []], true)) {
+                $meant[$key] = $part;
+            }
+        }
+        return array_is_list($value) ? array_values($meant) : $meant;
     }
 
     /**

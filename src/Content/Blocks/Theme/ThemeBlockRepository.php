@@ -33,10 +33,29 @@ final readonly class ThemeBlockRepository
     public function shape(string $slug): ?array
     {
         $row = $this->db->table('theme_block_shapes')->where('slug', '=', $slug)->first();
-        if ($row !== null) {
-            foreach (['shape', 'set_by'] as $key) {
-                $row[$key] = json_decode($row[$key], true, flags: JSON_THROW_ON_ERROR);
-            }
+        return $row === null ? null : self::decodedShape($row);
+    }
+
+    /**
+     * @param list<string> $slugs
+     * @return array<string,array<string,mixed>> slug => as {@see shape()} has it; none for a slug without one
+     */
+    public function shapes(array $slugs): array
+    {
+        if ($slugs === []) {
+            return [];
+        }
+        $shapes = [];
+        foreach ($this->db->table('theme_block_shapes')->whereIn('slug', $slugs)->get() as $row) {
+            $shapes[(string) $row['slug']] = self::decodedShape($row);
+        }
+        return $shapes;
+    }
+
+    private static function decodedShape(array $row): array
+    {
+        foreach (['shape', 'set_by'] as $key) {
+            $row[$key] = json_decode($row[$key], true, flags: JSON_THROW_ON_ERROR);
         }
         return $row;
     }
@@ -45,12 +64,20 @@ final readonly class ThemeBlockRepository
      * Which theme brought each block that one brought and the site has not deleted. A block the site made stays
      * the site's, whichever theme shares it.
      *
+     * @param ?list<string> $slugs only these; null = all
      * @return array<string,string> slug => theme
      */
-    public function introducedBy(): array
+    public function introducedBy(?array $slugs = null): array
     {
-        $rows = $this->db->table('theme_blocks')->where('introduced', '=', true)->where('declined', '=', false)
-            ->select(['slug', 'theme'])->orderBy('applied_at')->orderBy('theme')->get();
+        if ($slugs === []) {
+            return [];
+        }
+        $query = $this->db->table('theme_blocks')->where('introduced', '=', true)->where('declined', '=', false);
+        if ($slugs !== null) {
+            $query->whereIn('slug', $slugs);
+        }
+        // The first record of a block is the theme that brought it; a later one only shared it.
+        $rows = $query->select(['slug', 'theme'])->orderBy('id')->get();
         $by = [];
         foreach ($rows as $row) {
             $by[(string) $row['slug']] ??= (string) $row['theme'];
@@ -118,6 +145,9 @@ final readonly class ThemeBlockRepository
         } elseif ($prior['declined'] || $prior['applied'] !== $wanted->toArray() || $created) {
             if ($created) {
                 $values['introduced'] = 1;
+            } elseif ($prior['declined']) {
+                // The site deleted the theme's block and has one of that name now: the theme only shares it.
+                $values['introduced'] = 0;
             }
             $this->db->table('theme_blocks')->where($key)->update($values);
         }
