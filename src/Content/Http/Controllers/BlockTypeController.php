@@ -139,7 +139,8 @@ final class BlockTypeController
         $meant = [];
         foreach ($value as $key => $part) {
             $part = self::meaning($part);
-            if (is_int($key) || !in_array($part, [null, false, []], true)) {
+            // A default of false or [] is a value; without the key there is none.
+            if (is_int($key) || $key === 'default' || !in_array($part, [null, false, []], true)) {
                 $meant[$key] = $part;
             }
         }
