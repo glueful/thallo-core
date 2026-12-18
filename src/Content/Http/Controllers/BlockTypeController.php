@@ -13,6 +13,7 @@ use Thallo\Core\Content\Blocks\BlockTypeRepository;
 use Thallo\Core\Content\Blocks\Theme\BlockShape;
 use Thallo\Core\Content\Blocks\Theme\ThemeBlockRepository;
 use Thallo\Contracts\ThemeBlocks\ThemeBlockOffer;
+use Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs;
 use Thallo\Core\Content\Blocks\BlockTypeStylePaths;
 use Thallo\Core\Content\Blocks\CustomBlockStyle;
 use Thallo\Core\Content\Blocks\BlockUsageScanner;
@@ -52,6 +53,8 @@ final class BlockTypeController
         private readonly ?ThemeBlockRepository $themeBlocks = null,
         /** Whether the theme in effect draws a block; null when nothing renders (no render pack). */
         private readonly ?ThemeBlockOffer $offer = null,
+        /** Brings the live theme's blocks first, when its files changed; null without a render pack. */
+        private readonly ?ThemeBlockRepairs $repairs = null,
     ) {
     }
 
@@ -287,6 +290,8 @@ final class BlockTypeController
         } catch (\Throwable) {
             // Seeding is a convenience; `thallo:provision` remains the repair.
         }
+        // A theme live without a save gets its blocks: one cached read when nothing changed, never a failure.
+        $this->repairs?->ifChanged();
         $hidden = $this->starters->hiddenSlugs();
         $listed = $hidden === []
             ? $this->blockTypes->all()
@@ -357,6 +362,26 @@ final class BlockTypeController
             ['block_type' => $this->present($this->blockTypes->findByUuid($uuid))],
             'Block type created.',
         );
+    }
+
+    #[ApiOperation(
+        summary: 'What keeps the live theme from bringing its blocks',
+        description: 'The conflicts the last repair of this workspace met, each with what it clashes with and how '
+            . 'to solve it. Empty when there are none. The admin shows them on every page until they are solved.',
+        tags: ['Thallo Admin'],
+    )]
+    #[ApiResponse(200, description: '{conflicts: [{block, with, why, solve}]}')]
+    public function themeWarning(Request $request): Response
+    {
+        try {
+            // Asked on every admin page: it looks again only when the theme or its files changed. The block
+            // list, where a conflict is solved, looks again every time.
+            $this->repairs?->ifChanged(againAfterConflict: false);
+            $conflicts = $this->repairs?->conflicts() ?? [];
+        } catch (\Throwable) {
+            $conflicts = [];
+        }
+        return Response::success(['conflicts' => $conflicts]);
     }
 
     #[ApiOperation(summary: 'One block type', tags: ['Thallo Admin'])]

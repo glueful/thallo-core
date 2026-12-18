@@ -370,6 +370,33 @@ final class ProvisionCommand extends BaseCommand
                 . ') — run php glueful thallo:provision again.');
         }
 
+        // A theme live without a save (RENDER_THEME, a deploy, a workspace that is new or back) gets its
+        // blocks, and the schedule keeps doing so. Never fatal: a conflict is named, the rest goes on.
+        try {
+            $schedule = $this->getContainer()->get(\Thallo\Core\Content\Blocks\Theme\ThemeBlocksScheduleStep::class)
+                ->run();
+            if ($schedule['skipped'] !== null) {
+                $this->warning($schedule['skipped']);
+            }
+            $repairs = $this->getContainer()->get(\Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs::class);
+            foreach ($repairs->everywhere() as $workspace => $result) {
+                $where = $workspace === '' ? '' : " in workspace {$workspace}";
+                if ($result->added !== [] || $result->changed !== []) {
+                    $this->line("Theme blocks{$where}: " . implode(', ', [...$result->added, ...$result->changed])
+                        . ' brought from the theme ' . $result->theme . '.');
+                }
+                foreach ($result->conflicts as $conflict) {
+                    $this->warning("Theme block {$conflict['block']}{$where} not brought: {$conflict['why']}");
+                }
+                if ($result->skipped === 'failed') {
+                    $this->warning("Theme blocks{$where} not repaired ({$result->error}) — the schedule tries again.");
+                }
+            }
+        } catch (\Throwable $e) {
+            $this->warning('Theme blocks not repaired (' . $e->getMessage()
+                . ') — run php glueful thallo:provision again.');
+        }
+
         // Production boot refuses live extension discovery, so the compiled extension cache
         // must exist before the next `php glueful` call — rebuild it from the provisioned state.
         try {

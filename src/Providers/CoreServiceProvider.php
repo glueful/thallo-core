@@ -735,6 +735,15 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => true,
                 'autowire' => true,
             ],
+            // A theme's blocks for a workspace that has it live without a save (theme blocks spec, repair).
+            \Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs::class => [
+                'factory' => [self::class, 'makeThemeBlockRepairs'],
+                'shared' => true,
+            ],
+            \Thallo\Core\Content\Blocks\Theme\ThemeBlocksScheduleStep::class => [
+                'factory' => [self::class, 'makeThemeBlocksScheduleStep'],
+                'shared' => true,
+            ],
             ThemeBlockPlanner::class => [
                 'class' => ThemeBlockPlanner::class,
                 'shared' => true,
@@ -1857,6 +1866,34 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
         ContainerInterface $container,
     ): \Thallo\Core\Content\DocsSync\DocsSyncScheduleStep {
         return new \Thallo\Core\Content\DocsSync\DocsSyncScheduleStep(
+            $container->get(\Glueful\Bootstrap\ApplicationContext::class),
+        );
+    }
+
+    public static function makeThemeBlockRepairs(
+        ContainerInterface $container,
+    ): \Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs {
+        $runner = \Glueful\Extensions\Contracts\Tenancy\TenantContextRunner::class;
+        return new \Thallo\Core\Content\Blocks\Theme\ThemeBlockRepair(
+            $container->get(\Glueful\Bootstrap\ApplicationContext::class),
+            $container->get(\Thallo\Core\Settings\SettingsStore::class),
+            $container->get(\Thallo\Contracts\Themes\ThemeActivationCheck::class),
+            $container->get(\Thallo\Contracts\ThemeBlocks\ThemeBlocksOfChoice::class),
+            $container->get(\Thallo\Contracts\Themes\ThemeChangeLock::class),
+            $container->get(\Glueful\Database\Connection::class),
+            $container->get(\Thallo\Core\Content\Blocks\BlockTypeRepository::class),
+            $container->get(\Thallo\Core\Content\Blocks\Migration\BlockMigrationRepository::class),
+            $container->get(\Thallo\Tenancy\Cache\TenantCacheSegment::class),
+            $container->get(\Glueful\Cache\CacheStore::class),
+            $container->get(\Thallo\Contracts\Themes\UndrawnBlocks::class),
+            $container->has($runner) ? $container->get($runner) : null,
+        );
+    }
+
+    public static function makeThemeBlocksScheduleStep(
+        ContainerInterface $container,
+    ): \Thallo\Core\Content\Blocks\Theme\ThemeBlocksScheduleStep {
+        return new \Thallo\Core\Content\Blocks\Theme\ThemeBlocksScheduleStep(
             $container->get(\Glueful\Bootstrap\ApplicationContext::class),
         );
     }

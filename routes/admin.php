@@ -117,6 +117,10 @@ $router->group(['prefix' => '/v1/admin'], function (Router $router): void {
         $router->post('/block-types', [BlockTypeController::class, 'store'])
         ->middleware('content_permission:content.manage');
 
+        // Before {slug}: what keeps the live theme from bringing its blocks, for whoever can solve it.
+        $router->get('/block-types/theme-warning', [BlockTypeController::class, 'themeWarning'])
+        ->middleware('content_permission:content.manage,templates.manage');
+
         $router->get('/block-types/{slug}', [BlockTypeController::class, 'show'])
         ->middleware('content_permission:content.view');
 

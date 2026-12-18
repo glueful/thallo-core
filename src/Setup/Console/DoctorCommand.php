@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Setup\Console;
 
+use Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs;
 use Thallo\Contracts\Capability\CapabilityRegistry;
 use Thallo\Contracts\ThemeBlocks\ThemePartsStatus;
 use Thallo\Contracts\Themes\ThemeVersionConfirmation;
@@ -70,9 +71,11 @@ final class DoctorCommand extends BaseCommand
                 storedTheme: $this->storedTheme(),
                 environment: $environment,
                 workspaceThemes: $this->workspaceThemes(),
-                confirmations: $container->has(ThemeVersionConfirmation::class)
-                    ? $container->get(ThemeVersionConfirmation::class) : null,
-                parts: $container->has(ThemePartsStatus::class) ? $container->get(ThemePartsStatus::class) : null,
+                confirmations: self::optional($container, ThemeVersionConfirmation::class),
+                parts: self::optional($container, ThemePartsStatus::class),
+                themeBlockConflicts: $container->has(ThemeBlockRepairs::class)
+                    ? static fn (): array => $container->get(ThemeBlockRepairs::class)->conflictsEverywhere()
+                    : null,
             );
         }
 
@@ -116,6 +119,24 @@ final class DoctorCommand extends BaseCommand
      * The raw stored theme row, empty when there is none. Null when no one theme can be named:
      * before migrations run, when settings cannot be read, or when each workspace has its own.
      */
+    /**
+     * A service the doctor can do without. One that cannot be built here, as on a fresh install
+     * without an encryption key, leaves its rows out: the doctor reports what is wrong, it never
+     * dies of it.
+     *
+     * @template T of object
+     * @param class-string<T> $id
+     * @return ?T
+     */
+    private static function optional(\Psr\Container\ContainerInterface $container, string $id): ?object
+    {
+        try {
+            return $container->has($id) ? $container->get($id) : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     private function storedTheme(): ?string
     {
         try {

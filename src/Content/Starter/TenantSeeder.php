@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Thallo\Core\Content\Starter;
 
+use Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs;
 use Thallo\Core\Capabilities\Activation\CapabilityBlockSeeder;
 use Thallo\Core\Settings\GeneralSettings;
 use Thallo\Core\Settings\SettingsStore;
@@ -27,12 +28,15 @@ final class TenantSeeder implements TenantSeedActivator, TenantSeedRepair
         private readonly SettingsStore $store,
         private readonly ?StarterSeedFailpoint $failpoint = null,
         private readonly ?CapabilityBlockSeeder $capabilityBlocks = null,
+        private readonly ?ThemeBlockRepairs $themeBlocks = null,
     ) {
     }
 
     public function seedAndActivate(string $tenantUuid, string $ownerUserUuid): void
     {
         $this->seed($tenantUuid, $ownerUserUuid);
+        // The new workspace's theme brings its blocks; never fails the seed, the schedule tries again.
+        $this->themeBlocks?->forWorkspace($tenantUuid);
     }
 
     public function repair(string $tenantUuid): void
@@ -52,6 +56,7 @@ final class TenantSeeder implements TenantSeedActivator, TenantSeedRepair
             throw new \DomainException('Tenant seed repair requires an active owner.');
         }
         $this->seed($tenantUuid, $owner);
+        $this->themeBlocks?->forWorkspace($tenantUuid);
     }
 
     private function seed(string $tenantUuid, string $ownerUserUuid): void

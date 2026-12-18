@@ -62,12 +62,35 @@ final class Doctor
         private readonly bool $updating = false,
         private readonly ?ThemePartsStatus $parts = null,
         ?ThemeVersionConfirmation $confirmations = null,
+        /** @var ?\Closure(): array<string,list<array{block:string,with:string,why:string,solve:string}>> */
+        private readonly ?\Closure $themeBlockConflicts = null,
     ) {
         $this->themes = new ThemeResolver(
             $basePath . '/themes',
             dirname((string) (new \ReflectionClass(ThemeLocator::class))->getFileName(), 2) . '/themes',
             $confirmations === null ? null : $confirmations->isConfirmed(...),
         );
+    }
+
+    /** @return list<Check> one for each block a live theme cannot bring, by workspace */
+    private function themeBlockChecks(): array
+    {
+        if ($this->themeBlockConflicts === null) {
+            return [];
+        }
+        try {
+            $found = ($this->themeBlockConflicts)();
+        } catch (\Throwable $e) {
+            return [Check::warn('theme-blocks', 'Could not read what the theme block repair met: ' . $e->getMessage())];
+        }
+        $checks = [];
+        foreach ($found as $workspace => $conflicts) {
+            foreach ($conflicts as $conflict) {
+                $checks[] = Check::warn('theme-blocks', "{$workspace}: the live theme cannot bring "
+                    . "{$conflict['block']}. {$conflict['why']} {$conflict['solve']}");
+            }
+        }
+        return $checks;
     }
 
     /**
@@ -128,6 +151,7 @@ final class Doctor
         } catch (ThemeConfigError $e) {
             $checks[] = Check::warn('waiting-theme', $e->getMessage());
         }
+        array_push($checks, ...$this->themeBlockChecks());
         if ($vocabulary !== null) {
             $checks[] = $this->styleArtifactCheck($vocabulary);
         }
