@@ -39,7 +39,8 @@ final class BlockInstanceWalker
      * theme version that no longer declares the field does not draw what is in it.
      *
      * @param array<string,mixed> $fields
-     * @return list<string> distinct block-type slugs present (nested, capped)
+     * @return list<string> distinct block-type slugs present (nested, capped), and with $withFields the
+     *         `slug.field` of each field that holds blocks
      */
     public function slugsIn(
         array $fields,
