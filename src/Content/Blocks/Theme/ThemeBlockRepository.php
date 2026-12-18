@@ -41,6 +41,23 @@ final readonly class ThemeBlockRepository
         return $row;
     }
 
+    /**
+     * Which theme brought each block that one brought and the site has not deleted. A block the site made stays
+     * the site's, whichever theme shares it.
+     *
+     * @return array<string,string> slug => theme
+     */
+    public function introducedBy(): array
+    {
+        $rows = $this->db->table('theme_blocks')->where('introduced', '=', true)->where('declined', '=', false)
+            ->select(['slug', 'theme'])->orderBy('applied_at')->orderBy('theme')->get();
+        $by = [];
+        foreach ($rows as $row) {
+            $by[(string) $row['slug']] ??= (string) $row['theme'];
+        }
+        return $by;
+    }
+
     /** @return list<string> */
     public function introduced(): array
     {

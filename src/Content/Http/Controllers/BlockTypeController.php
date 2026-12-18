@@ -10,7 +10,9 @@ use Thallo\Contracts\Style\BlockTemplateTargetCheck;
 use Thallo\Contracts\Style\StyleTargets;
 use Thallo\Core\Content\Blocks\BlockFactory;
 use Thallo\Core\Content\Blocks\BlockTypeRepository;
+use Thallo\Core\Content\Blocks\Theme\BlockShape;
 use Thallo\Core\Content\Blocks\Theme\ThemeBlockRepository;
+use Thallo\Contracts\ThemeBlocks\ThemeBlockOffer;
 use Thallo\Core\Content\Blocks\BlockTypeStylePaths;
 use Thallo\Core\Content\Blocks\CustomBlockStyle;
 use Thallo\Core\Content\Blocks\BlockUsageScanner;
@@ -48,7 +50,73 @@ final class BlockTypeController
         private readonly ?BlockTemplateTargetCheck $templateCheck = null,
         private readonly ?ContributedBlockTypeReconciler $reconciler = null,
         private readonly ?ThemeBlockRepository $themeBlocks = null,
+        /** Whether the theme in effect draws a block; null when nothing renders (no render pack). */
+        private readonly ?ThemeBlockOffer $offer = null,
     ) {
+    }
+
+    /**
+     * Which theme brought each of these blocks, whether the site has changed it since, and whether the theme in
+     * effect offers it. Worked out, never stored: a switch of theme writes nothing to a block. A block that no
+     * theme brought is always offered, and so is every block where this cannot be told.
+     *
+     * @param list<array<string,mixed>> $rows
+     * @return array<string,array{theme: ?array{name: string, label: string, changed_here: bool}, offered: bool}>
+     */
+    private function ownership(array $rows): array
+    {
+        $facts = [];
+        foreach ($rows as $row) {
+            $facts[(string) $row['slug']] = ['theme' => null, 'offered' => true];
+        }
+        try {
+            $by = $this->themeBlocks?->introducedBy() ?? [];
+        } catch (\Throwable) {
+            return $facts; // before the tables are there, during an upgrade: the list must still load
+        }
+        $by = array_intersect_key($by, $facts);
+        if ($by === []) {
+            return $facts;
+        }
+        try {
+            $drawn = $this->offer?->drawnAmong(array_keys($by)) ?? array_keys($by);
+        } catch (\Throwable) {
+            $drawn = array_keys($by); // a failing check hides nothing
+        }
+        $labels = [];
+        foreach ($rows as $row) {
+            $slug = (string) $row['slug'];
+            $theme = $by[$slug] ?? null;
+            if ($theme === null) {
+                continue;
+            }
+            $labels[$theme] ??= $this->themeLabel($theme);
+            $facts[$slug] = [
+                'theme' => ['name' => $theme, 'label' => $labels[$theme], 'changed_here' => $this->isChangedHere($row)],
+                'offered' => in_array($slug, $drawn, true),
+            ];
+        }
+        return $facts;
+    }
+
+    private function themeLabel(string $theme): string
+    {
+        try {
+            return $this->offer?->themeLabel($theme) ?? $theme;
+        } catch (\Throwable) {
+            return $theme;
+        }
+    }
+
+    /** Whether the row differs from the shape the themes last gave it: every way of changing it counts. */
+    private function isChangedHere(array $row): bool
+    {
+        try {
+            $now = BlockShape::fromRow($row, $this->themeBlocks?->shape((string) $row['slug']));
+        } catch (\Throwable) {
+            return false;
+        }
+        return $now->byThemes !== null && $now->stored->toArray() !== $now->byThemes->toArray();
     }
 
     /**
@@ -114,12 +182,13 @@ final class BlockTypeController
      * @param array<string,mixed>|null $row
      * @return array<string,mixed>|null
      */
-    private function present(?array $row): ?array
+    private function present(?array $row, ?array $ownership = null): ?array
     {
         $row = BlockTypeStylePaths::attach($row);
         if ($row === null) {
             return null;
         }
+        $ownership ??= $this->ownership([$row])[(string) $row['slug']];
         $custom = ['supported' => [], 'unsupported' => []];
         try {
             $declared = $row['style_targets'] ?? null;
@@ -154,7 +223,7 @@ final class BlockTypeController
         }
         // `custom_unsupported`: targets a template draws the older way, where the inspector shows
         // Custom disabled with the reason. A target in neither list is offered nothing.
-        return $row + [
+        return $row + $ownership + [
             'custom_targets' => $custom['supported'],
             'custom_unsupported' => $custom['unsupported'],
             'drawn_over' => $drawnOver,
@@ -198,10 +267,11 @@ final class BlockTypeController
                 static fn (array $row): bool => !in_array((string) $row['slug'], $hidden, true),
             ));
 
+        $ownership = $this->ownership($listed);
         return Response::success([
             // Each with what it offers, expanded once (hover state spec §2.2.1).
             'block_types' => array_map(
-                fn (array $row): array => (array) $this->present($row),
+                fn (array $row): array => (array) $this->present($row, $ownership[(string) $row['slug']]),
                 $listed,
             ),
             // The setting groups a block type made here may be given: the picker is this list.
