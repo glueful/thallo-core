@@ -32,6 +32,8 @@ final class BlockUpdateRules
     }
 
     private array $notices = [];
+    /** @var list<string> */
+    private array $leftOut = [];
     private array $owners;
     private array $inactiveDefaults;
 
@@ -86,6 +88,7 @@ final class BlockUpdateRules
             $old = $previous[$name] ?? null;
             if (in_array($name, $away, true) && ($old === null || $new === $old)) {
                 $this->notices[] = "The site migrated {$name} away. This theme cannot show it.";
+                $this->leftOut[] = $name;
                 continue;
             }
             if (($new['required'] ?? false) && !isset($new['default'])) {
@@ -128,6 +131,7 @@ final class BlockUpdateRules
             $shape,
             $this->notices,
             $definition->toArray() !== $this->now->stored->toArray(),
+            migratedAway: $this->leftOut,
         );
     }
 

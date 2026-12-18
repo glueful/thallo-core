@@ -35,16 +35,23 @@ final class BlockInstanceWalker
      * has to know that: each list in such a block's data is then taken for blocks, where its items look like
      * some. That can report one that nothing draws, and changes nothing.
      *
+     * With $withFields, a block that holds blocks in one of its fields is reported as `slug.field` as well: a
+     * theme version that no longer declares the field does not draw what is in it.
+     *
      * @param array<string,mixed> $fields
      * @return list<string> distinct block-type slugs present (nested, capped)
      */
-    public function slugsIn(array $fields, ContentTypeSchema $entrySchema, bool $inUnknown = false): array
-    {
+    public function slugsIn(
+        array $fields,
+        ContentTypeSchema $entrySchema,
+        bool $inUnknown = false,
+        bool $withFields = false,
+    ): array {
         $found = [];
         foreach ($this->blocksFieldNames($entrySchema) as $name) {
-            $this->collectSlugs($fields[$name] ?? null, 1, $found, $inUnknown);
+            $this->collectSlugs($fields[$name] ?? null, 1, $found, $inUnknown, $withFields);
         }
-        return array_keys($found);
+        return array_map('strval', array_keys($found));
     }
 
     /** @return iterable<array{string,array}> Each declared block and its own values, including nested ones. */
@@ -154,8 +161,13 @@ final class BlockInstanceWalker
     }
 
     /** @param array<string,bool> $found */
-    private function collectSlugs(mixed $list, int $depth, array &$found, bool $inUnknown): void
-    {
+    private function collectSlugs(
+        mixed $list,
+        int $depth,
+        array &$found,
+        bool $inUnknown,
+        bool $withFields = false,
+    ): void {
         if (!is_array($list) || !array_is_list($list) || $depth > BlockDepth::MAX) {
             return;
         }
@@ -172,9 +184,26 @@ final class BlockInstanceWalker
                 default => [], // no schema, no descent
             };
             foreach ($lists as $inner) {
-                $this->collectSlugs($item['data'][$inner] ?? null, $depth + 1, $found, $inUnknown);
+                $held = $item['data'][$inner] ?? null;
+                if ($withFields && $depth < BlockDepth::MAX && self::holdsABlock($held)) {
+                    $found["{$item['type']}.{$inner}"] = true;
+                }
+                $this->collectSlugs($held, $depth + 1, $found, $inUnknown, $withFields);
             }
         }
+    }
+
+    private static function holdsABlock(mixed $list): bool
+    {
+        if (!is_array($list) || !array_is_list($list)) {
+            return false;
+        }
+        foreach ($list as $item) {
+            if (is_array($item) && is_string($item['type'] ?? null) && is_array($item['data'] ?? null)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function rewriteList(mixed $list, int $depth, string $slug, MigrationOpSet $ops, bool &$changed): mixed

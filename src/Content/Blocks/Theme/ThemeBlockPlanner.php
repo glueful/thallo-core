@@ -67,7 +67,7 @@ final readonly class ThemeBlockPlanner
             }
             if ($row === null) {
                 $needsWrite = true;
-                $plans[] = new BlockPlan($wanted, BlockShape::introduced($wanted, $theme), [], true);
+                $plans[] = new BlockPlan($wanted, BlockShape::introduced($wanted, $theme), [], true, true);
                 continue;
             }
             if ($this->migrations->activeForType($row['uuid']) !== null) {

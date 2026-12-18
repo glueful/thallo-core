@@ -212,12 +212,33 @@ final class BlockPlaceSearch
     public function labels(array $workspaces, array $slugs): array
     {
         $isOne = $workspaces === [''];
-        $types = $this->db->table('block_types')->whereIn('slug', $slugs);
+        // `slug.field` is the blocks in that field: "Tile › extras", by the field's label where it has one.
+        $fields = [];
+        foreach ($slugs as $slug) {
+            if (str_contains($slug, '.')) {
+                [$of, $field] = explode('.', $slug, 2);
+                $fields[$of][$field] = $slug;
+            }
+        }
+        $types = $this->db->table('block_types')->whereIn('slug', array_values(array_unique([
+            ...array_filter($slugs, static fn (string $slug): bool => !str_contains($slug, '.')),
+            ...array_keys($fields),
+        ])));
         $labels = [];
+        $columns = $isOne ? ['slug', 'label'] : ['slug', 'label', 'tenant_uuid'];
         $rows = $slugs === [] ? [] : ($isOne ? $types : $types->whereIn('tenant_uuid', $workspaces))
-            ->select($isOne ? ['slug', 'label'] : ['slug', 'label', 'tenant_uuid'])->get();
+            ->select($fields === [] ? $columns : [...$columns, 'schema'])->get();
         foreach ($rows as $row) {
-            $labels[(string) ($row['tenant_uuid'] ?? '')][(string) $row['slug']] = (string) $row['label'];
+            $workspace = (string) ($row['tenant_uuid'] ?? '');
+            $slug = (string) $row['slug'];
+            $labels[$workspace][$slug] = (string) $row['label'];
+            if (isset($fields[$slug])) {
+                $schema = is_string($row['schema']) ? json_decode($row['schema'], true) : $row['schema'];
+                $named = array_column(is_array($schema) ? $schema : [], 'label', 'name');
+                foreach ($fields[$slug] as $field => $key) {
+                    $labels[$workspace][$key] = "{$row['label']} › " . ($named[$field] ?? $field);
+                }
+            }
         }
         return $labels;
     }
@@ -362,7 +383,7 @@ final class BlockPlaceSearch
         $schema = isset($row['type'])
             ? $schemas[(string) $row['type']] ?? ContentTypeSchema::fromArray([])
             : self::blocksOnly();
-        $blocks = array_values(array_intersect($slugs, $this->walker->slugsIn($fields, $schema, true)));
+        $blocks = array_values(array_intersect($slugs, $this->walker->slugsIn($fields, $schema, true, true)));
         if ($blocks === []) {
             unset($found[$place]);
             return;
