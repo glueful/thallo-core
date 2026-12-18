@@ -7,6 +7,7 @@ namespace Thallo\Core\Content\Patterns;
 use Psr\Log\LoggerInterface;
 use Thallo\Contracts\Capability\CapabilityRegistry;
 use Thallo\Contracts\ThemeBlocks\StarterPage;
+use Thallo\Contracts\ThemeBlocks\ThemeFolder;
 use Thallo\Contracts\ThemeBlocks\ThemeInEffect;
 use Thallo\Core\Content\Schema\ContentTypeSchema;
 use Thallo\Core\Content\Validation\FieldValidator;
@@ -35,15 +36,18 @@ final class ThemePages
     }
 
     /**
-     * @return list<array{slug:string,page:StarterPage}> in the order of their files
+     * One look at the theme in effect, and the pages it offers in the order of their files.
+     *
+     * @return array{0:?ThemeFolder,1:list<array{slug:string,page:StarterPage}>}
      */
     public function pages(): array
     {
-        $name = $this->theme?->name();
-        $parts = $name === null ? null : $this->theme?->parts();
-        if ($parts === null) {
-            return [];
+        $folder = $this->theme?->now();
+        if ($folder === null) {
+            return [null, []];
         }
+        $name = $folder->name();
+        $parts = $folder->parts();
         foreach ($parts->problems as $problem) {
             if (str_starts_with($problem['file'], 'pages/')) {
                 $this->once("{$name}|{$parts->digest}|{$problem['file']}", 'A starter page of the theme was left out', [
@@ -60,32 +64,27 @@ final class ThemePages
             }
             $out[] = ['slug' => self::PREFIX . $name . ':' . $page->name, 'page' => $page];
         }
-        return $out;
+        return [$folder, $out];
     }
 
-    /** One of {@see pages()} by its slug; null for another theme's, an unknown name or one that is not on. */
-    public function find(string $slug): ?StarterPage
+    /**
+     * One of {@see pages()} by its slug, with the look it was found in; null for another theme's, an unknown
+     * name or one that is not on.
+     *
+     * @return array{0:ThemeFolder,1:StarterPage}|null
+     */
+    public function find(string $slug): ?array
     {
         if (!str_starts_with($slug, self::PREFIX)) {
             return null;
         }
-        foreach ($this->pages() as $offered) {
-            if ($offered['slug'] === $slug) {
-                return $offered['page'];
+        [$folder, $pages] = $this->pages();
+        foreach ($pages as $offered) {
+            if ($offered['slug'] === $slug && $folder !== null) {
+                return [$folder, $offered['page']];
             }
         }
         return null;
-    }
-
-    public function previewUrl(StarterPage $page): ?string
-    {
-        return $page->preview === null ? null : $this->theme?->assetUrl($page->preview);
-    }
-
-    /** The file of a picture the page names; null where the theme has none. */
-    public function asset(string $path): ?string
-    {
-        return $this->theme?->asset($path);
     }
 
     /**

@@ -11,7 +11,9 @@ use Glueful\Uploader\Contracts\BlobCreatedHook;
 use Glueful\Uploader\Contracts\MediaProcessorInterface;
 use Glueful\Uploader\FileUploader;
 use Glueful\Uploader\Jobs\GenerateBlobVariantsJob;
+use Glueful\Validation\ValidationException;
 use Psr\Log\LoggerInterface;
+use Thallo\Contracts\ThemeBlocks\ThemeFolder;
 
 /**
  * A starter page of the theme, ready for the editor to insert: its pictures copied into the workspace's media
@@ -45,10 +47,11 @@ final class StarterPageInserter
      */
     public function insert(string $slug, bool $mayUpload, ?string $user): ?array
     {
-        $entry = $this->library->themePage($slug);
-        if ($entry === null) {
+        $found = $this->library->themePage($slug);
+        if ($found === null) {
             return null;
         }
+        [$entry, $folder] = $found;
         $media = [];
         $paths = ThemePages::pictures($entry['blocks']);
         if ($mayUpload) {
@@ -58,7 +61,7 @@ final class StarterPageInserter
                 return null;
             });
             foreach ($paths as $path) {
-                $media[$path] = $this->copy($path, $alts[$path] ?? '', $user);
+                $media[$path] = $this->copy($folder, $path, $alts[$path] ?? '', $user);
             }
         }
         [$blocks, $errors] = $this->pages->check(
@@ -79,20 +82,30 @@ final class StarterPageInserter
         ];
     }
 
-    /** The uuid of the picture's blob in this workspace's library: the one copied before, or a new copy. */
-    private function copy(string $path, string $alt, ?string $user): string
+    /**
+     * The uuid of the picture's blob in this workspace's library: the one copied before, or a new copy. Two
+     * editors who copy the same picture at once both upload; the first to note its copy wins, and the other
+     * copy is taken out of the library again.
+     */
+    private function copy(ThemeFolder $folder, string $path, string $alt, ?string $user): string
     {
-        $file = $this->pages->asset($path);
+        $file = $folder->asset($path);
         $sha = $file === null ? false : @hash_file('sha256', $file);
         if ($file === null || $sha === false) {
             throw new StarterPageNotReady("The theme has no picture {$path}.", 422);
         }
-        $row = $this->db->table('theme_page_images')->where('sha256', '=', $sha)->first();
-        if ($row !== null && $this->isInTheLibrary((string) $row['blob_uuid'])) {
-            return (string) $row['blob_uuid'];
+        $known = $this->known($sha);
+        if ($known !== null) {
+            return $known;
         }
         try {
             $uuid = ($this->store ?? $this->upload(...))($file, basename($path), $user);
+        } catch (ValidationException $e) {
+            throw new StarterPageNotReady(
+                "The media library does not take the picture {$path}: {$e->getMessage()} Nothing was inserted.",
+                422,
+                $e,
+            );
         } catch (\Throwable $e) {
             $this->logger?->warning('A picture of a starter page could not be copied', [
                 'picture' => $path, 'error' => $e->getMessage(),
@@ -103,16 +116,52 @@ final class StarterPageInserter
                 previous: $e,
             );
         }
-        $this->db->table('theme_page_images')->where('sha256', '=', $sha)->delete();
-        $this->db->table('theme_page_images')->insert([
-            'sha256' => $sha, 'blob_uuid' => $uuid, 'created_at' => date('Y-m-d H:i:s'),
-        ]);
+        $winner = $this->note($sha, $uuid);
+        if ($winner !== $uuid) {
+            $this->takeOut($uuid); // somebody noted a copy of it meanwhile
+            return $winner;
+        }
         if ($alt !== '') {
             $this->db->table('media_meta')->insert([
                 'blob_uuid' => $uuid, 'alt_text' => $alt, 'created_at' => date('Y-m-d H:i:s'),
             ]);
         }
         return $uuid;
+    }
+
+    /** The blob of a copy noted before, while it is in the library; a note of one taken out goes. */
+    private function known(string $sha): ?string
+    {
+        $row = $this->db->table('theme_page_images')->where('sha256', '=', $sha)->first();
+        if ($row === null) {
+            return null;
+        }
+        if ($this->isInTheLibrary((string) $row['blob_uuid'])) {
+            return (string) $row['blob_uuid'];
+        }
+        $this->db->table('theme_page_images')
+            ->where(['sha256' => $sha, 'blob_uuid' => (string) $row['blob_uuid']])
+            ->delete();
+        return null;
+    }
+
+    /** Notes the copy; answers the blob that is noted for the picture, which is another's if it came first. */
+    private function note(string $sha, string $uuid): string
+    {
+        try {
+            $this->db->table('theme_page_images')->insert([
+                'sha256' => $sha, 'blob_uuid' => $uuid, 'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            return $uuid;
+        } catch (\Throwable $e) {
+            return $this->known($sha) ?? throw $e;
+        }
+    }
+
+    private function takeOut(string $uuid): void
+    {
+        $this->db->table('blobs')->where('uuid', '=', $uuid)
+            ->update(['status' => 'deleted', 'deleted_at' => date('Y-m-d H:i:s')]);
     }
 
     private function isInTheLibrary(string $uuid): bool
@@ -160,9 +209,14 @@ final class StarterPageInserter
             try {
                 $container->get(BlobCreatedHook::class)->onBlobCreated($uuid, $user);
             } catch (\Throwable $e) {
-                // As the upload route does: a blob that belongs to no workspace is not left in a library.
-                $this->db->table('blobs')->where('uuid', '=', $uuid)
-                    ->update(['status' => 'deleted', 'deleted_at' => date('Y-m-d H:i:s')]);
+                // As the upload route does: a blob that belongs to no workspace leaves no file and no copy.
+                $stored = (string) ($result['path'] ?? '');
+                if ($stored !== '' && !$uploader->getStorage()->delete($stored)) {
+                    $this->logger?->critical('A picture of a starter page was left in storage', [
+                        'blob_uuid' => $uuid, 'path' => $stored,
+                    ]);
+                }
+                $this->takeOut($uuid);
                 throw $e;
             }
         }

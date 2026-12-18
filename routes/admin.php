@@ -142,8 +142,11 @@ $router->group(['prefix' => '/v1/admin'], function (Router $router): void {
 
         // A theme's starter page, ready to insert: its pictures copied into the media library. It saves no
         // entry, so the right to edit content is enough; whether the pictures come is the upload's own rule.
+        // Limited as the upload route is: one ask may copy several pictures.
         $router->post('/patterns/{slug}/insert', [PatternController::class, 'insert'])
-        ->middleware('content_permission:content.edit');
+        ->middleware('content_permission:content.edit')
+        ->rateLimit(30, 1)
+        ->middleware('rate_limit');
 
         // Saved sections: a block saved from the stage into that library, reused as a copy. Any editor
         // reaches them; the controller decides by the section's scope (sections and templates design §5)

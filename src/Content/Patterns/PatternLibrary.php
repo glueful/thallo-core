@@ -9,6 +9,7 @@ use Thallo\Contracts\Patterns\LayoutSection;
 use Thallo\Contracts\Patterns\LayoutTemplate;
 use Thallo\Contracts\Patterns\PatternContributorRegistry;
 use Thallo\Contracts\ThemeBlocks\StarterPage;
+use Thallo\Contracts\ThemeBlocks\ThemeFolder;
 use Thallo\Core\Content\Blocks\BlockFactory;
 use Thallo\Core\Content\Layouts\LayoutSaver;
 use Thallo\Core\Content\Layouts\LayoutValidator;
@@ -138,18 +139,27 @@ final class PatternLibrary
 
     /**
      * A starter page of the theme in effect, resolved and checked as the library offers it, with each picture
-     * still `{"theme_asset": …}`; null where the library does not offer it.
+     * still `{"theme_asset": …}`, and the look at the theme it was found in; null where the library does not
+     * offer it.
      *
-     * @return array<string,mixed>|null
+     * @return array{0:array<string,mixed>,1:ThemeFolder}|null
      */
     public function themePage(string $slug): ?array
     {
-        $page = $this->themePages?->find($slug);
-        if ($page === null) {
+        $found = $this->themePages?->find($slug);
+        if ($found === null) {
             return null;
         }
+        [$folder, $page] = $found;
         $this->made = [];
-        return $this->themeEntry($slug, $page);
+        try {
+            $entry = $this->themeEntry($slug, $page, $folder);
+        } catch (\Throwable $e) {
+            // Nothing in a theme's files may make the editor fail: what the list leaves out is not there.
+            $this->themePages?->leftOut($slug, ['page' => $e->getMessage()]);
+            return null;
+        }
+        return $entry === null ? null : [$entry, $folder];
     }
 
     /**
@@ -160,13 +170,17 @@ final class PatternLibrary
      */
     private function themePageEntries(): array
     {
+        if ($this->themePages === null) {
+            return [];
+        }
+        [$folder, $pages] = $this->themePages->pages();
         $out = [];
-        foreach ($this->themePages?->pages() ?? [] as ['slug' => $slug, 'page' => $page]) {
+        foreach ($pages as ['slug' => $slug, 'page' => $page]) {
             try {
-                $entry = $this->themeEntry($slug, $page);
+                $entry = $folder === null ? null : $this->themeEntry($slug, $page, $folder);
             } catch (\Throwable $e) {
                 // Nothing in a theme's files may stop the library loading.
-                $this->themePages?->leftOut($slug, ['page' => $e->getMessage()]);
+                $this->themePages->leftOut($slug, ['page' => $e->getMessage()]);
                 continue;
             }
             if ($entry !== null) {
@@ -177,11 +191,22 @@ final class PatternLibrary
         return $out;
     }
 
-    /** @return array<string,mixed>|null null when a block is of a type this site cannot use, or a save refuses it */
-    private function themeEntry(string $slug, StarterPage $page): ?array
+    /**
+     * @return array<string,mixed>|null null when a block is of a type this site cannot use, a picture is not in
+     *     the theme, or a save refuses it
+     */
+    private function themeEntry(string $slug, StarterPage $page, ThemeFolder $folder): ?array
     {
         $blocks = $this->resolveAll($page->blocks);
         if ($blocks === null || $this->themePages === null) {
+            return null;
+        }
+        $missing = array_values(array_filter(
+            ThemePages::pictures($blocks),
+            static fn (string $path): bool => $folder->asset($path) === null,
+        ));
+        if ($missing !== []) {
+            $this->themePages->leftOut($slug, ['pictures' => 'not in the theme: ' . implode(', ', $missing)]);
             return null;
         }
         [, $errors] = $this->themePages->check(ThemePages::withMedia($blocks, static fn (): ?string => null));
@@ -200,7 +225,7 @@ final class PatternLibrary
             ...self::place(null),
             'insert' => true,
             'placeholders' => $page->placeholders,
-            'preview' => $this->themePages->previewUrl($page),
+            'preview' => $page->preview === null ? null : $folder->assetUrl($page->preview),
         ];
     }
 

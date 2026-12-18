@@ -370,7 +370,10 @@ final class BlockTypeController
             . 'to solve it. Empty when there are none. The admin shows them on every page until they are solved.',
         tags: ['Thallo Admin'],
     )]
-    #[ApiResponse(200, description: '{conflicts: [{block, with, why, solve}]}')]
+    #[ApiResponse(
+        200,
+        description: '{conflicts: [{block, with, why, solve, site}]}; site is false when the fix is in the theme',
+    )]
     public function themeWarning(Request $request): Response
     {
         try {
