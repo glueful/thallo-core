@@ -374,9 +374,8 @@ final class BlockTypeController
     public function themeWarning(Request $request): Response
     {
         try {
-            // Asked on every admin page: it looks again only when the theme or its files changed. The block
-            // list, where a conflict is solved, looks again every time.
-            $this->repairs?->ifChanged(againAfterConflict: false);
+            // Asked on every admin page, so it only reads what the last repair met: the block list, the
+            // schedule, provision and a workspace that is new or back do the repairing.
             $conflicts = $this->repairs?->conflicts() ?? [];
         } catch (\Throwable) {
             $conflicts = [];
@@ -460,6 +459,7 @@ final class BlockTypeController
         if ($capabilities !== null) {
             $this->applyStyle((string) $row['uuid'], $capabilities);
         }
+        $this->repairs?->ifChanged(); // as after a delete
         return Response::success(
             ['block_type' => $this->present($this->blockTypes->findBySlug($slug))],
             'Block type updated.',
@@ -560,6 +560,8 @@ final class BlockTypeController
         } else {
             $this->blockTypes->deleteBySlug($slug);
         }
+        // A conflict this solves is solved now, before the admin asks for its warning again.
+        $this->repairs?->ifChanged();
         return Response::success(['slug' => $slug], 'Block type deleted.');
     }
 }

@@ -391,6 +391,14 @@ final class ProvisionCommand extends BaseCommand
                 if ($result->skipped === 'failed') {
                     $this->warning("Theme blocks{$where} not repaired ({$result->error}) — the schedule tries again.");
                 }
+                if ($result->skipped === 'busy') {
+                    $this->warning("Theme blocks{$where} not repaired: a theme change was running — the schedule "
+                        . 'tries again.');
+                }
+                if ($result->waiting) {
+                    $this->warning("Theme blocks{$where} wait for a block migration that runs or has failed: "
+                        . 'finish it in Settings › Block types.');
+                }
             }
         } catch (\Throwable $e) {
             $this->warning('Theme blocks not repaired (' . $e->getMessage()

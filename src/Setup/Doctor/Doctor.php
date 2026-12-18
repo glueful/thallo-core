@@ -62,8 +62,8 @@ final class Doctor
         private readonly bool $updating = false,
         private readonly ?ThemePartsStatus $parts = null,
         ?ThemeVersionConfirmation $confirmations = null,
-        /** @var ?\Closure(): array<string,list<array{block:string,with:string,why:string,solve:string}>> */
-        private readonly ?\Closure $themeBlockConflicts = null,
+        /** @var ?\Closure(): array<string,\Thallo\Contracts\ThemeBlocks\RepairResult> by workspace name */
+        private readonly ?\Closure $themeBlockRepairs = null,
     ) {
         $this->themes = new ThemeResolver(
             $basePath . '/themes',
@@ -72,22 +72,30 @@ final class Doctor
         );
     }
 
-    /** @return list<Check> one for each block a live theme cannot bring, by workspace */
+    /** @return list<Check> what keeps a live theme from bringing its blocks, by workspace */
     private function themeBlockChecks(): array
     {
-        if ($this->themeBlockConflicts === null) {
+        if ($this->themeBlockRepairs === null) {
             return [];
         }
         try {
-            $found = ($this->themeBlockConflicts)();
+            $found = ($this->themeBlockRepairs)();
         } catch (\Throwable $e) {
             return [Check::warn('theme-blocks', 'Could not read what the theme block repair met: ' . $e->getMessage())];
         }
         $checks = [];
-        foreach ($found as $workspace => $conflicts) {
-            foreach ($conflicts as $conflict) {
+        foreach ($found as $workspace => $result) {
+            foreach ($result->conflicts as $conflict) {
                 $checks[] = Check::warn('theme-blocks', "{$workspace}: the live theme cannot bring "
                     . "{$conflict['block']}. {$conflict['why']} {$conflict['solve']}");
+            }
+            if ($result->waiting) {
+                $checks[] = Check::warn('theme-blocks', "{$workspace}: the live theme's blocks wait for a block "
+                    . 'migration that runs or has failed. Finish it in Settings › Block types.');
+            }
+            if ($result->skipped === 'failed') {
+                $checks[] = Check::warn('theme-blocks', "{$workspace}: the live theme's blocks could not be "
+                    . "brought: {$result->error}");
             }
         }
         return $checks;

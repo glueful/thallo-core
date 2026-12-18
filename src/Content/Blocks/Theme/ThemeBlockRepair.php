@@ -34,6 +34,7 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
     private const KEY = 'thallo:theme-block-repair';
     private const SURFACE = 'theme blocks';
     private const TTL = 7 * 86400;
+    private const RETRY = 60;
     public const SOLVE = 'Change or delete this block in Settings › Block types, or choose another theme on the '
         . 'Appearance page.';
 
@@ -55,32 +56,26 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
 
     public function run(bool $restoreDeleted = false, bool $dryRun = false): RepairResult
     {
-        $theme = '';
-        try {
-            $theme = $this->activation->inEffect((string) ($this->settings->get('theme') ?? ''));
-            return $this->repair($theme, $this->choices->digest($theme), $restoreDeleted, $dryRun);
-        } catch (\Throwable $e) {
-            return new RepairResult($theme, 'failed', error: $e->getMessage());
-        }
+        return $this->attempt(null, $restoreDeleted, $dryRun);
     }
 
-    public function ifChanged(bool $againAfterConflict = true): RepairResult
+    public function ifChanged(): RepairResult
     {
         $theme = '';
         try {
-            $theme = $this->activation->inEffect((string) ($this->settings->get('theme') ?? ''));
-            $digest = $this->choices->digest($theme);
+            $theme = $this->inEffect();
             $last = $this->cache->get($this->key());
             if (
-                is_array($last) && ($last['theme'] ?? null) === $theme && ($last['digest'] ?? null) === $digest
-                && (($last['conflicts'] ?? null) === [] || !$againAfterConflict)
+                is_array($last) && ($last['theme'] ?? null) === $theme
+                && ($last['digest'] ?? null) === $this->choices->digest($theme)
+                && self::settled($last)
             ) {
                 return new RepairResult($theme, 'unchanged');
             }
-            return $this->repair($theme, $digest, false, false);
         } catch (\Throwable $e) {
             return new RepairResult($theme, 'failed', error: $e->getMessage());
         }
+        return $this->attempt(null, false, false);
     }
 
     public function forWorkspace(string $workspace): RepairResult
@@ -116,11 +111,10 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
                 $result = $this->within($uuid, function () use ($theme, $restoreDeleted, $dryRun): ?RepairResult {
                     $this->settings->clearCache();
                     try {
-                        $current = $this->activation->inEffect((string) ($this->settings->get('theme') ?? ''));
-                        if ($theme !== null && strtolower($current) !== strtolower($theme)) {
+                        if ($theme !== null && strtolower($this->inEffect()) !== strtolower($theme)) {
                             return null;
                         }
-                        return $this->run($restoreDeleted, $dryRun);
+                        return $this->attempt($theme, $restoreDeleted, $dryRun);
                     } finally {
                         $this->settings->clearCache();
                     }
@@ -145,7 +139,17 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
         return is_array($last) && is_array($last['conflicts'] ?? null) ? $last['conflicts'] : [];
     }
 
-    public function conflictsEverywhere(): array
+    public function last(): ?RepairResult
+    {
+        try {
+            $last = $this->cache->get($this->key());
+        } catch (\Throwable) {
+            return null;
+        }
+        return is_array($last) ? self::fromRecord($last) : null;
+    }
+
+    public function statusEverywhere(): array
     {
         $found = [];
         foreach ($this->workspaces->workspaces() as $workspace) {
@@ -153,10 +157,20 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
                 continue;
             }
             $uuid = $workspace['uuid'];
-            $prefix = $uuid === '' ? '' : $this->segments->segmentFor($uuid, self::SURFACE);
-            $last = $this->cache->get($prefix . self::KEY);
-            if (is_array($last) && ($last['conflicts'] ?? []) !== []) {
-                $found[$uuid === '' ? 'This site' : $workspace['name']] = $last['conflicts'];
+            $label = $uuid === '' ? 'This site' : (string) $workspace['name'];
+            try {
+                $found[$label] = $this->within($uuid, function (): RepairResult {
+                    $this->settings->clearCache();
+                    try {
+                        $last = $this->cache->get($this->key());
+                        // Nothing remembered (a flushed cache, a long quiet): ask what a repair would do now.
+                        return is_array($last) ? self::fromRecord($last) : $this->attempt(null, false, true);
+                    } finally {
+                        $this->settings->clearCache();
+                    }
+                });
+            } catch (\Throwable $e) {
+                $found[$label] = new RepairResult('', 'failed', error: $e->getMessage());
             }
         }
         return $found;
@@ -178,22 +192,45 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
         return $this->runner->runAsTenant($uuid, $work);
     }
 
-    private function repair(string $theme, string $digest, bool $restoreDeleted, bool $dryRun): RepairResult
+    private function inEffect(): string
     {
+        return $this->activation->inEffect((string) ($this->settings->get('theme') ?? ''));
+    }
+
+    /** @param ?string $only the theme the caller asked about; another in effect by the time it has the lock: none */
+    private function attempt(?string $only, bool $restoreDeleted, bool $dryRun): RepairResult
+    {
+        $theme = '';
+        $digest = '';
         try {
-            return $this->lock->shared(function () use ($theme, $digest, $restoreDeleted, $dryRun): RepairResult {
-                for ($try = 1;; $try++) {
-                    try {
-                        return $this->underLock($theme, $digest, $restoreDeleted, $dryRun);
-                    } catch (BlocksChangedMeanwhile $e) {
-                        if ($try >= 2) {
-                            throw $e;
+            // As it stands now, for what is remembered if the lock is not had; read again under it.
+            $theme = $this->inEffect();
+            $digest = $this->choices->digest($theme);
+            return $this->lock->shared(
+                function () use ($only, $restoreDeleted, $dryRun, &$theme, &$digest): RepairResult {
+                    // What was read before the wait may have changed: a save may have finished meanwhile.
+                    $this->settings->clearCache();
+                    $theme = $this->inEffect();
+                    if ($only !== null && strtolower($theme) !== strtolower($only)) {
+                        return new RepairResult($theme, 'unchanged');
+                    }
+                    $digest = $this->choices->digest($theme);
+                    for ($try = 1;; $try++) {
+                        try {
+                            return $this->underLock($theme, $digest, $restoreDeleted, $dryRun);
+                        } catch (BlocksChangedMeanwhile $e) {
+                            if ($try >= 2) {
+                                throw $e;
+                            }
                         }
                     }
-                }
-            });
+                },
+            );
         } catch (ThemeChangeBusy | ThemeChangeLockUnavailable) {
-            return new RepairResult($theme, 'busy'); // somebody is changing the themes: the next run sees it
+            // Somebody is changing the themes: the next run sees it.
+            return $this->remembered(new RepairResult($theme, 'busy'), $digest, $dryRun);
+        } catch (\Throwable $e) {
+            return $this->remembered(new RepairResult($theme, 'failed', error: $e->getMessage()), $digest, $dryRun);
         }
     }
 
@@ -203,15 +240,12 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
             ? $this->choices->plan($theme, $restoreDeleted)
             : new ThemeChoicePlan($theme);
         if ($plan->result === null || $plan->parts === null) {
-            if (!$dryRun) {
-                $this->remember($theme, $digest, []);
-            }
-            return new RepairResult($theme);
+            return $this->remembered(new RepairResult($theme), $digest, $dryRun);
         }
         foreach (array_keys($plan->parts->blocks) as $slug) {
             $row = $this->types->findBySlug((string) $slug);
             if ($row !== null && $this->migrations->activeForType((string) $row['uuid']) !== null) {
-                return new RepairResult($theme, waiting: true);
+                return $this->remembered(new RepairResult($theme, waiting: true), $digest, $dryRun);
             }
         }
         $conflicts = array_map(self::conflict(...), $plan->result['conflicts']);
@@ -225,10 +259,7 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
             }
         }
         if ($conflicts !== []) {
-            if (!$dryRun) {
-                $this->remember($theme, $digest, $conflicts);
-            }
-            return new RepairResult($theme, conflicts: $conflicts);
+            return $this->remembered(new RepairResult($theme, conflicts: $conflicts), $digest, $dryRun);
         }
         if ($dryRun) {
             return new RepairResult($theme, added: $added, changed: $changed);
@@ -237,19 +268,56 @@ final class ThemeBlockRepair implements ThemeBlockRepairs
             $this->db->transaction(fn () => $this->choices->write($plan));
             $this->types->resetSchemaMemo();
         }
-        $this->remember($theme, $digest, []);
-        return new RepairResult($theme, added: $added, changed: $changed);
+        return $this->remembered(new RepairResult($theme, added: $added, changed: $changed), $digest, false);
     }
 
-    /** @param list<array{block:string,with:string,why:string,solve:string}> $conflicts */
-    private function remember(string $theme, string $digest, array $conflicts): void
+    /**
+     * Kept for the cheap path, the warning and the doctor; a dry run keeps nothing. What could not finish (busy,
+     * failed, waiting) is tried again after RETRY, so a page does not pay for it every time.
+     */
+    private function remembered(RepairResult $result, string $digest, bool $dryRun): RepairResult
     {
-        $this->cache->set($this->key(), [
-            'theme' => $theme,
-            'digest' => $digest,
-            'applied_at' => gmdate('Y-m-d H:i:s'),
-            'conflicts' => $conflicts,
-        ], self::TTL);
+        if ($dryRun) {
+            return $result;
+        }
+        try {
+            $this->cache->set($this->key(), [
+                'theme' => $result->theme,
+                'digest' => $digest,
+                'applied_at' => gmdate('Y-m-d H:i:s'),
+                'retry_at' => $result->skipped !== null || $result->waiting ? time() + self::RETRY : null,
+                'skipped' => $result->skipped,
+                'waiting' => $result->waiting,
+                'error' => $result->error,
+                'conflicts' => $result->conflicts,
+            ], self::TTL);
+        } catch (\Throwable) {
+            // The cache is a convenience: the next run plans again.
+        }
+        return $result;
+    }
+
+    /** @param array<string,mixed> $last */
+    private static function settled(array $last): bool
+    {
+        if (($last['conflicts'] ?? []) !== []) {
+            return false; // the block list looks again, where it is solved
+        }
+        $retryAt = $last['retry_at'] ?? null;
+        return $retryAt === null || time() < (int) $retryAt;
+    }
+
+    /** @param array<string,mixed> $last */
+    private static function fromRecord(array $last): RepairResult
+    {
+        $skipped = $last['skipped'] ?? null;
+        return new RepairResult(
+            (string) ($last['theme'] ?? ''),
+            is_string($skipped) ? $skipped : null,
+            conflicts: is_array($last['conflicts'] ?? null) ? $last['conflicts'] : [],
+            waiting: (bool) ($last['waiting'] ?? false),
+            error: is_string($last['error'] ?? null) ? $last['error'] : null,
+        );
     }
 
     /** @return array{block:string,with:string,why:string,solve:string} */

@@ -73,8 +73,8 @@ final class DoctorCommand extends BaseCommand
                 workspaceThemes: $this->workspaceThemes(),
                 confirmations: self::optional($container, ThemeVersionConfirmation::class),
                 parts: self::optional($container, ThemePartsStatus::class),
-                themeBlockConflicts: $container->has(ThemeBlockRepairs::class)
-                    ? static fn (): array => $container->get(ThemeBlockRepairs::class)->conflictsEverywhere()
+                themeBlockRepairs: $container->has(ThemeBlockRepairs::class)
+                    ? static fn (): array => $container->get(ThemeBlockRepairs::class)->statusEverywhere()
                     : null,
             );
         }

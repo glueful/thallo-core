@@ -1870,24 +1870,45 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
         );
     }
 
+    /**
+     * Never throws: without the render pack, or with a service it needs that cannot be built here, the repair
+     * does nothing, so it never fails the block list, a new workspace or provision.
+     */
     public static function makeThemeBlockRepairs(
         ContainerInterface $container,
     ): \Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs {
+        $rendered = [
+            \Thallo\Contracts\Themes\ThemeActivationCheck::class,
+            \Thallo\Contracts\ThemeBlocks\ThemeBlocksOfChoice::class,
+            \Thallo\Contracts\Themes\ThemeChangeLock::class,
+            \Thallo\Contracts\Themes\UndrawnBlocks::class,
+        ];
+        foreach ($rendered as $id) {
+            if (!$container->has($id)) {
+                return new \Thallo\Core\Content\Blocks\Theme\NoThemeBlockRepairs();
+            }
+        }
         $runner = \Glueful\Extensions\Contracts\Tenancy\TenantContextRunner::class;
-        return new \Thallo\Core\Content\Blocks\Theme\ThemeBlockRepair(
-            $container->get(\Glueful\Bootstrap\ApplicationContext::class),
-            $container->get(\Thallo\Core\Settings\SettingsStore::class),
-            $container->get(\Thallo\Contracts\Themes\ThemeActivationCheck::class),
-            $container->get(\Thallo\Contracts\ThemeBlocks\ThemeBlocksOfChoice::class),
-            $container->get(\Thallo\Contracts\Themes\ThemeChangeLock::class),
-            $container->get(\Glueful\Database\Connection::class),
-            $container->get(\Thallo\Core\Content\Blocks\BlockTypeRepository::class),
-            $container->get(\Thallo\Core\Content\Blocks\Migration\BlockMigrationRepository::class),
-            $container->get(\Thallo\Tenancy\Cache\TenantCacheSegment::class),
-            $container->get(\Glueful\Cache\CacheStore::class),
-            $container->get(\Thallo\Contracts\Themes\UndrawnBlocks::class),
-            $container->has($runner) ? $container->get($runner) : null,
-        );
+        try {
+            return new \Thallo\Core\Content\Blocks\Theme\ThemeBlockRepair(
+                $container->get(\Glueful\Bootstrap\ApplicationContext::class),
+                $container->get(\Thallo\Core\Settings\SettingsStore::class),
+                $container->get(\Thallo\Contracts\Themes\ThemeActivationCheck::class),
+                $container->get(\Thallo\Contracts\ThemeBlocks\ThemeBlocksOfChoice::class),
+                $container->get(\Thallo\Contracts\Themes\ThemeChangeLock::class),
+                $container->get(\Glueful\Database\Connection::class),
+                $container->get(\Thallo\Core\Content\Blocks\BlockTypeRepository::class),
+                $container->get(\Thallo\Core\Content\Blocks\Migration\BlockMigrationRepository::class),
+                $container->get(\Thallo\Tenancy\Cache\TenantCacheSegment::class),
+                $container->get(\Glueful\Cache\CacheStore::class),
+                $container->get(\Thallo\Contracts\Themes\UndrawnBlocks::class),
+                $container->has($runner) ? $container->get($runner) : null,
+            );
+        } catch (\Throwable $e) {
+            return new \Thallo\Core\Content\Blocks\Theme\NoThemeBlockRepairs(
+                "A theme's blocks cannot be repaired here: " . $e->getMessage(),
+            );
+        }
     }
 
     public static function makeThemeBlocksScheduleStep(
