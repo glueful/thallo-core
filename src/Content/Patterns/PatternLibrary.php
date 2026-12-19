@@ -225,7 +225,7 @@ final class PatternLibrary
             ...self::place(null),
             'insert' => true,
             'placeholders' => $page->placeholders,
-            'preview' => $page->preview === null ? null : $folder->assetUrl($page->preview),
+            'preview' => $folder->previewUrl($page->name),
         ];
     }
 
