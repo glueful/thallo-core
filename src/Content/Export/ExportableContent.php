@@ -77,12 +77,15 @@ final class ExportableContent implements ContentExport
 
     public function idsIn(string $file): array
     {
-        return $this->ids?->in($file) ?? [];
+        // Never "none found" for want of looking.
+        return ($this->ids ?? throw new \LogicException('The workspace\'s ids are not known here.'))->in($file);
     }
 
     /**
      * One snapshot: a page published, a block changed or a class edited meanwhile is either all in what is read
-     * or not at all. Only read: the transaction may be run again, and writes nothing.
+     * or not at all. Only read: the transaction may be run again, and writes nothing. The pictures' bytes are
+     * read in it too, since what a picture is named depends on them: a read-only snapshot holds no lock, so a
+     * slow disk only keeps it open longer.
      *
      * @template T
      * @param \Closure(): T $read
@@ -119,7 +122,9 @@ final class ExportableContent implements ContentExport
             $portable->placeholders === [] ?: $made['placeholders'] = $portable->placeholders;
             $files[$path] = json_encode($made + ['blocks' => $portable->blocks], self::FILE) . "\n";
             foreach ($portable->images as $at => $image) {
-                $pictures["assets/{$at}"] = $image;
+                // Named by what the bytes are: two pages may show one picture.
+                $shownIn = [...$pictures["assets/{$at}"]['files'] ?? [], $path];
+                $pictures["assets/{$at}"] = $image + ['files' => array_values(array_unique($shownIn))];
                 $sources["picture {$image['uuid']}"] = $image['sha256'];
             }
             array_push($notes, ...self::notes($path, $portable->notes));
@@ -163,7 +168,14 @@ final class ExportableContent implements ContentExport
         foreach ($usedBy as $slug => $by) {
             $usedBy[$slug] = array_values(array_unique($by));
         }
-        return new ExportedContent($pages, $blocks, $sources, $files, $pictures, $notes, $usedBy);
+        // Looked for here, in the snapshot: an entry deleted a moment later is still known as this site's.
+        $held = [];
+        foreach ($files as $path => $contents) {
+            foreach ($this->idsIn($contents) as $id) {
+                $held[] = "{$path}, {$id['at']}: an id of this site ({$id['kind']})";
+            }
+        }
+        return new ExportedContent($pages, $blocks, $sources, $files, $pictures, $notes, $usedBy, $held);
     }
 
     /**

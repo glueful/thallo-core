@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Thallo\Core\Content\Export;
 
 use Glueful\Database\Connection;
+use Thallo\Tenancy\System\SystemFlags;
 
 /**
  * The last look before a file goes into a theme's zip: every id of this workspace's entries, media, style classes,
@@ -24,15 +25,24 @@ final class WorkspaceIds
         'category' => ['commerce_categories', 'uuid'],
     ];
 
-    /** A word that could be an id: letters, digits, `-` and `_`, as an id is made. */
-    private const WORD = '/[A-Za-z0-9_-]{8,64}/';
+    /**
+     * With workspaces, a file is the workspace's by its row here: `blobs` is every workspace's. A word that is
+     * another's file is no id of this one.
+     */
+    private const MEDIA_OF_WORKSPACE = ['media_assets', 'blob_uuid'];
+
+    /** A run of letters, digits, `-` and `_`, as an id is made, however long: an id may be anywhere in it. */
+    private const WORD = '/[A-Za-z0-9_-]{8,}/';
+
+    /** The longest id looked for. */
+    private const LONGEST = 64;
 
     private const CHUNK = 500;
 
     /** @var array<string,bool> */
     private array $tables = [];
 
-    public function __construct(private readonly Connection $db)
+    public function __construct(private readonly Connection $db, private readonly ?SystemFlags $flags = null)
     {
     }
 
@@ -82,7 +92,8 @@ final class WorkspaceIds
     }
 
     /**
-     * The words of a text, and the parts of a longer word between its `-` and `_`: an id inside a name is found.
+     * The words of a text that could be an id: each run, and every stretch of it from one `-` or `_` to another,
+     * so that an id inside a long name is found, with `-` or `_` of its own or none.
      *
      * @return list<string>
      */
@@ -90,11 +101,16 @@ final class WorkspaceIds
     {
         preg_match_all(self::WORD, $text, $matches);
         $words = [];
-        foreach ($matches[0] as $word) {
-            $words[$word] = true;
-            foreach (preg_split('/[-_]/', $word) ?: [] as $part) {
-                if (strlen($part) >= 8) {
-                    $words[$part] = true;
+        foreach ($matches[0] as $run) {
+            $parts = preg_split('/([-_])/', $run, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
+            // Parts at even places, the `-` or `_` between them at odd ones.
+            for ($from = 0; $from < count($parts); $from += 2) {
+                $word = '';
+                for ($to = $from; $to < count($parts) && strlen($word) <= self::LONGEST; $to += 2) {
+                    $word .= ($to > $from ? $parts[$to - 1] : '') . $parts[$to];
+                    if (strlen($word) >= 8 && strlen($word) <= self::LONGEST) {
+                        $words[$word] = true;
+                    }
                 }
             }
         }
@@ -121,7 +137,9 @@ final class WorkspaceIds
         foreach ($ask as $word) {
             $seen[$word] = false;
         }
-        foreach ($ask === [] ? [] : self::TABLES as $kind => [$table, $column]) {
+        $tables = self::TABLES;
+        $this->flags?->tenancyEnabled() !== true ?: $tables['media'] = self::MEDIA_OF_WORKSPACE;
+        foreach ($ask === [] ? [] : $tables as $kind => [$table, $column]) {
             if (!$this->has($table)) {
                 continue;
             }

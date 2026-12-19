@@ -44,7 +44,14 @@ final class WorkspaceHosts
                 $hosts[] = is_string($domain['host'] ?? null) ? $domain['host'] : '';
             }
         }
-        $hosts = array_map(static fn (string $host): string => strtolower(trim($host)), $hosts);
+        $hosts = array_filter(
+            array_map(static fn (string $host): string => strtolower(trim($host)), $hosts),
+            static fn (string $host): bool => $host !== '',
+        );
+        // A site's name with www. and without it is one site.
+        foreach ($hosts as $host) {
+            $hosts[] = str_starts_with($host, 'www.') ? substr($host, 4) : "www.{$host}";
+        }
         return array_values(array_unique(array_filter($hosts, static fn (string $host): bool => $host !== '')));
     }
 

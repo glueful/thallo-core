@@ -154,6 +154,14 @@ final class PagePortability
             }
         }
         $file['fields'] = $fields;
+        // The blocks a field of blocks lets editors put in it go too: the other site would not have them.
+        foreach ($fields as $i => $field) {
+            foreach (is_array($field['block_types'] ?? null) ? $field['block_types'] : [] as $slug) {
+                if (is_string($slug) && $slug !== '') {
+                    $this->kindOf($slug, $this->types()[$slug]['label'] ?? $slug, "fields.{$i}.block_types");
+                }
+            }
+        }
         foreach (['style_capabilities', 'style_targets'] as $key) {
             if (is_array($row[$key] ?? null)) {
                 $file[$key] = $this->scrub($row[$key], $key);
@@ -172,7 +180,7 @@ final class PagePortability
         }
         $starter = is_array($row['starter_content'] ?? null) ? $row['starter_content'] : [];
         if ($starter !== []) {
-            $type = ['label' => $file['label'], 'fields' => array_column($fields, null, 'name')];
+            $type = ['label' => $file['label'], 'fields' => array_column($fields, null, 'name'), 'own' => true];
             $file['starter_content'] = $this->scrub(
                 $this->data($starter, $type, [], 'starter_content', false),
                 'starter_content',
@@ -270,7 +278,8 @@ final class PagePortability
                 continue;
             }
             $here = [...$at, count($out)];
-            $type = $this->types()[$block['type']] ?? ['label' => $block['type'], 'fields' => []];
+            $type = ($this->types()[$block['type']] ?? ['label' => $block['type'], 'fields' => []])
+                + ['own' => $this->isOwn($block['type'])];
             $this->kindOf($block['type'], $type['label'], self::place($here));
             $settings = is_array($block['settings'] ?? null) ? $block['settings'] : [];
             $data = is_array($block['data'] ?? null) ? $block['data'] : [];
@@ -281,6 +290,13 @@ final class PagePortability
             ];
         }
         return $out;
+    }
+
+    /** A block made on this site, which goes in the zip with its definition. */
+    private function isOwn(string $slug): bool
+    {
+        return isset($this->types()[$slug]) && !isset($this->capabilities()[$slug])
+            && !isset($this->everySites()[$slug]);
     }
 
     /** Thallo's blocks every site has; an extension's needs it on; the site's own go in the zip. */
@@ -324,7 +340,9 @@ final class PagePortability
 
     /**
      * @param array<string,mixed> $data
-     * @param array{label:string,fields:array<string,array<string,mixed>>} $type
+     * @param array{label:string,fields:array<string,array<string,mixed>>,own:bool} $type the block's; `own`: made
+     *        on this site, so that its definition goes with it and says what each field is. Thallo's and the
+     *        packs' fields are known by their names, as the other site's check knows them (IdShapes).
      * @param list<int|string> $at the block
      * @return array<string,mixed>
      */
@@ -336,23 +354,26 @@ final class PagePortability
             $where = [...$at, 'data', $key];
             $here = "{$place}.data.{$key}";
             $kind = $field['type'] ?? null;
-            if ($kind === 'blocks' || ($field === [] && self::areBlocks($value))) {
+            $byName = $field === [] || !$type['own'];
+            if ($kind === 'blocks' || ($byName && self::areBlocks($value))) {
                 $data[$key] = is_array($value) ? $this->blocks($value, $where, $page) : $value;
                 continue;
             }
             if ($value === null || $value === '' || $value === []) {
                 continue;
             }
-            $choice = self::CHOICES[$key] ?? null;
+            // By its name only where no definition of the block goes with it: a field the site defined called
+            // `category` holds what its definition says, as the other site's check reads it (IdShapes).
+            $choice = $byName ? self::CHOICES[$key] ?? null : null;
             $source = is_string($field['options_source'] ?? null) ? $field['options_source'] : '';
             if ($source !== '' && preg_match(self::OPTIONS, $source, $m)) {
                 $choice = str_starts_with($m[1], 'product') ? 'product'
                     : (str_starts_with($m[1], 'categor') ? 'category' : 'reference');
             }
             $label = "{$type['label']}: {$key}";
-            if ($kind === 'asset' || ($field === [] && in_array($key, self::MEDIA, true))) {
+            if ($kind === 'asset' || ($byName && in_array($key, self::MEDIA, true))) {
                 $data[$key] = $this->media($value, $where, $here, $type['label'], $page);
-            } elseif ($kind === 'reference' || ($choice !== null && ($field === [] || $kind !== 'enum'))) {
+            } elseif ($kind === 'reference' || $choice !== null) {
                 $data[$key] = self::emptied($field, $value);
                 $this->leftOut($where, $here, $kind === 'reference' ? 'reference' : (string) $choice, $label, $page);
             } elseif ($kind === 'token' && is_array($value)) {
@@ -679,6 +700,7 @@ final class PagePortability
                 $page ? 'Taken out, with a placeholder.' : 'Taken out.',
             );
         }
+        $html = $this->otherMediaOut($html, $place);
         return (string) preg_replace_callback(
             '/<a\b([^>]*?)\bhref\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))([^>]*)>(.*?)<\/a>/is',
             function (array $m) use ($at, $place, $page): string {
@@ -699,6 +721,51 @@ final class PagePortability
             },
             $html,
         );
+    }
+
+    /**
+     * Video, sound and what else a text shows from a file of this site: a theme may not hold them, and the other
+     * site does not have them. Their addresses are taken out, and said.
+     */
+    private function otherMediaOut(string $html, string $place): string
+    {
+        $out = 0;
+        // Where a video, a sound, a frame or a style's picture comes from, when that is this site: the address
+        // goes, what holds it stays. Another site's stays as it is.
+        $html = (string) preg_replace_callback(
+            '/\s(src|srcset|poster|data)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/i',
+            function (array $m) use (&$out): string {
+                $value = html_entity_decode($m[2] !== '' ? $m[2] : ($m[3] ?? ''));
+                $first = trim((string) preg_split('/[\s,]+/', trim($value))[0]);
+                if ($first === '' || $this->linkKind($first) === 'keep') {
+                    return $m[0];
+                }
+                $out++;
+                return '';
+            },
+            $html,
+        );
+        $html = (string) preg_replace_callback(
+            '/url\(\s*([\'"]?)([^\'")]*)\1\s*\)/i',
+            function (array $m) use (&$out): string {
+                if ($this->linkKind(html_entity_decode($m[2])) === 'keep') {
+                    return $m[0];
+                }
+                $out++;
+                return 'none';
+            },
+            $html,
+        );
+        if ($out > 0) {
+            $this->note(
+                $place,
+                'file',
+                "{$out} " . ($out === 1 ? 'video, sound or file' : 'videos, sounds or files')
+                    . ' of this site in the text.',
+                'Their addresses taken out: a theme may not hold them.',
+            );
+        }
+        return $html;
     }
 
     /** @param list<int|string> $at */
