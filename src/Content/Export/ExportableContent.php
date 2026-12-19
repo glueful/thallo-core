@@ -34,11 +34,23 @@ final class ExportableContent implements ContentExport
 
     private const JSON = ['schema', 'style_capabilities', 'style_targets', 'flags', 'starter_content'];
 
+    /** What PostgreSQL is told first: every read of one export sees the database as it was at one moment. */
+    private const SNAPSHOT = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY';
+
+    private const FILE = JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+
+    /**
+     * @param ?PagePortability $portability makes the files; null: none are made, as for the list alone
+     * @param ?WorkspaceHosts $hosts the names the workspace is reached by; null: the request's alone
+     */
     public function __construct(
         private readonly Connection $db,
         private readonly PermissionRequirementAuthority $rights,
         private readonly BlockRegistry $registry,
         private readonly BlockContentTypes $types,
+        private readonly ?PagePortability $portability = null,
+        private readonly ?WorkspaceIds $ids = null,
+        private readonly ?WorkspaceHosts $hosts = null,
     ) {
     }
 
@@ -59,24 +71,108 @@ final class ExportableContent implements ContentExport
     {
         // Before anything is looked up, and again for each page and block.
         $this->may($request) ?: throw new NothingToExport();
+        $hosts = $this->hosts?->of($request) ?? [strtolower($request->getHost())];
+        return $this->snapshot(fn (): ExportedContent => $this->readNow($request, $theme, $selection, $hosts));
+    }
+
+    public function idsIn(string $file): array
+    {
+        return $this->ids?->in($file) ?? [];
+    }
+
+    /**
+     * One snapshot: a page published, a block changed or a class edited meanwhile is either all in what is read
+     * or not at all. Only read: the transaction may be run again, and writes nothing.
+     *
+     * @template T
+     * @param \Closure(): T $read
+     * @return T
+     */
+    private function snapshot(\Closure $read): mixed
+    {
+        if ($this->db->withinTransaction()) {
+            return $read();
+        }
+        return $this->db->transaction(function () use ($read): mixed {
+            $this->db->getDriverName() !== 'pgsql' ?: $this->db->getPDO()->exec(self::SNAPSHOT);
+            return $read();
+        });
+    }
+
+    /** @param list<string> $hosts */
+    private function readNow(Request $request, string $theme, ExportSelection $selection, array $hosts): ExportedContent
+    {
         $fields = $selection->pages === [] ? [] : $this->blockFields();
-        $pages = [];
-        $sources = [];
+        $pages = $sources = $files = $pictures = $notes = $usedBy = [];
         foreach ($selection->pages as $file) {
             $this->may($request) ?: throw new NothingToExport();
             [$page, $source, $sha] = $this->page($file, $fields) ?? throw new NothingToExport();
             $pages[] = $page;
             $sources[$source] = $sha;
+            if ($this->portability === null) {
+                continue;
+            }
+            $path = "pages/{$file['name']}.json";
+            $portable = $this->portability->page($page['blocks'], $hosts, $selection->withoutPictures);
+            $made = ['format' => 1, 'label' => $file['label']];
+            $portable->needs === [] ?: $made['needs'] = $portable->needs;
+            $portable->placeholders === [] ?: $made['placeholders'] = $portable->placeholders;
+            $files[$path] = json_encode($made + ['blocks' => $portable->blocks], self::FILE) . "\n";
+            foreach ($portable->images as $at => $image) {
+                $pictures["assets/{$at}"] = $image;
+                $sources["picture {$image['uuid']}"] = $image['sha256'];
+            }
+            array_push($notes, ...self::notes($path, $portable->notes));
+            foreach ($portable->custom as $slug) {
+                $usedBy[$slug][] = $path;
+            }
         }
-        $own = array_column($this->ownBlocks($theme, $selection->blocks), null, 'slug');
+        // Those chosen, then those a page uses, then those their starter content uses.
+        $own = array_column($this->ownBlocks($theme), null, 'slug');
+        $queue = array_values(array_unique([...$selection->blocks, ...array_keys($usedBy)]));
         $blocks = [];
-        foreach ($selection->blocks as $slug) {
+        while ($queue !== []) {
+            $slug = array_shift($queue);
             $this->may($request) ?: throw new NothingToExport();
-            $blocks[$slug] = self::definition($own[$slug] ?? throw new NothingToExport());
+            $isChosen = in_array($slug, $selection->blocks, true);
+            if (!isset($own[$slug])) {
+                // A page's block type that is no more: the page's notes say what became of it.
+                $isChosen ? throw new NothingToExport() : null;
+                unset($usedBy[$slug]);
+                continue;
+            }
+            $blocks[$slug] = self::definition($own[$slug]);
             $sources["block {$slug}"] = hash('sha256', self::encode($blocks[$slug]));
+            if ($this->portability === null) {
+                continue;
+            }
+            $path = "blocks/{$slug}.json";
+            $portable = $this->portability->block($blocks[$slug], $hosts);
+            $files[$path] = json_encode($portable->definition, self::FILE) . "\n";
+            array_push($notes, ...self::notes($path, $portable->notes));
+            foreach ($portable->custom as $used) {
+                if ($used === $slug) {
+                    continue;
+                }
+                $usedBy[$used][] = $path;
+                isset($blocks[$used]) || in_array($used, $queue, true) ?: $queue[] = $used;
+            }
         }
         ksort($sources, SORT_STRING);
-        return new ExportedContent($pages, $blocks, $sources);
+        ksort($pictures, SORT_STRING);
+        foreach ($usedBy as $slug => $by) {
+            $usedBy[$slug] = array_values(array_unique($by));
+        }
+        return new ExportedContent($pages, $blocks, $sources, $files, $pictures, $notes, $usedBy);
+    }
+
+    /**
+     * @param list<array{place:string,kind:string,what:string,becomes:string}> $notes
+     * @return list<array{file:string,place:string,kind:string,what:string,becomes:string}>
+     */
+    private static function notes(string $file, array $notes): array
+    {
+        return array_map(static fn (array $note): array => ['file' => $file] + $note, $notes);
     }
 
     /** Asked of the request on each call, never remembered here. */

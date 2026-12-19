@@ -834,6 +834,11 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 'shared' => false,
                 'autowire' => true,
             ],
+            \Thallo\Core\Content\Export\WorkspaceHosts::class => [
+                'class' => \Thallo\Core\Content\Export\WorkspaceHosts::class,
+                'shared' => true,
+                'autowire' => true,
+            ],
             \Thallo\Contracts\Themes\ContentLossTitles::class => [
                 'class' => \Thallo\Core\Content\Blocks\Loss\DbContentLossTitles::class,
                 'shared' => true,
