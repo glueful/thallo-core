@@ -9,6 +9,7 @@ use Glueful\Http\Response;
 use Glueful\Routing\Attributes\ApiOperation;
 use Glueful\Routing\Attributes\ApiResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Thallo\Contracts\ThemeBlocks\ThemeBlockRepairs;
 use Thallo\Core\Content\Http\DTOs\Responses\Patterns\PatternListData;
 use Thallo\Core\Content\Http\DTOs\Responses\Patterns\StarterPageData;
 use Thallo\Core\Content\Patterns\PatternLibrary;
@@ -28,6 +29,7 @@ final class PatternController
         private readonly ?StarterPageInserter $starterPages = null,
         private readonly ?ApplicationContext $context = null,
         private readonly ?\Closure $mayUpload = null,
+        private readonly ?ThemeBlockRepairs $repairs = null,
     ) {
     }
 
@@ -45,6 +47,9 @@ final class PatternController
     #[ApiResponse(422, description: 'A `surface` this site has no layout for.')]
     public function index(Request $request): Response
     {
+        // A folder deployed by hand gets its blocks first, as the block list does, so its pages are not left out
+        // for a block or field still to be written: one cached read when nothing changed, never a failure.
+        $this->repairs?->ifChanged();
         $surface = $request->query->get('surface');
         if (!is_string($surface) || $surface === '') {
             return Response::success(['patterns' => $this->library->all()], 'Patterns retrieved.');

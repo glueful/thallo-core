@@ -43,6 +43,8 @@ final class PatternLibrary
     /** @var array<string,array<string,mixed>|false> the factory's canonical data per type; false when unusable */
     private array $made = [];
 
+    private const TEMPORARY_ID = 'tmplib';
+
     public function __construct(
         private readonly BlockFactory $factory,
         /** The site's own sections, saved from the stage: listed after the shipped ones. */
@@ -355,7 +357,10 @@ final class PatternLibrary
     public static function withIds(array $blocks, int &$n = 0): array
     {
         foreach ($blocks as $i => $block) {
-            $blocks[$i] = ['id' => 'tmplib' . str_pad((string) ++$n, 6, '0', STR_PAD_LEFT)] + $block;
+            // An id that is there already is kept: what looks like a block may be an item of a json field.
+            $blocks[$i] = isset($block['id'])
+                ? $block
+                : ['id' => self::TEMPORARY_ID . str_pad((string) ++$n, 6, '0', STR_PAD_LEFT)] + $block;
             foreach ($block['data'] ?? [] as $key => $value) {
                 if (is_array($value) && array_is_list($value) && isset($value[0]['type'])) {
                     $blocks[$i]['data'][$key] = self::withIds($value, $n);
@@ -367,12 +372,14 @@ final class PatternLibrary
 
     /**
      * @param list<array<string,mixed>> $blocks
-     * @return list<array<string,mixed>> the blocks with every id removed, nested ones too
+     * @return list<array<string,mixed>> the blocks without the ids {@see self::withIds()} gave, nested ones too
      */
     public static function withoutIds(array $blocks): array
     {
         foreach ($blocks as $i => $block) {
-            unset($blocks[$i]['id']);
+            if (str_starts_with((string) ($block['id'] ?? ''), self::TEMPORARY_ID)) {
+                unset($blocks[$i]['id']);
+            }
             foreach ($block['data'] ?? [] as $key => $value) {
                 if (is_array($value) && array_is_list($value) && isset($value[0]['type'])) {
                     $blocks[$i]['data'][$key] = self::withoutIds($value);
@@ -464,7 +471,10 @@ final class PatternLibrary
         }
         $data = array_replace($made, (array) ($block['data'] ?? []));
         foreach ($data as $key => $value) {
-            if (is_array($value) && $value !== [] && is_array($value[0] ?? null) && isset($value[0]['type'])) {
+            // Only a field of inner blocks, which the canonical instance starts as an empty list: a json
+            // field may hold a list of objects with a `type` of their own.
+            $inner = array_key_exists($key, $made) && $made[$key] === [] && is_array($value) && $value !== [];
+            if ($inner && is_array($value[0] ?? null) && isset($value[0]['type'])) {
                 $children = [];
                 foreach ($value as $child) {
                     $resolved = $this->resolve($child);

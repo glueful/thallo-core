@@ -6,6 +6,7 @@ namespace Thallo\Core\Content\Patterns;
 
 use Glueful\Bootstrap\ApplicationContext;
 use Glueful\Database\Connection;
+use Glueful\Storage\StorageManager;
 use Glueful\Uploader\BlobVariantRenderer;
 use Glueful\Uploader\Contracts\BlobCreatedHook;
 use Glueful\Uploader\Contracts\MediaProcessorInterface;
@@ -142,15 +143,37 @@ final class StarterPageInserter
                 previous: $e,
             );
         }
-        $winner = $this->note($sha, $uuid);
-        if ($winner !== $uuid) {
-            $this->takeOut($uuid); // somebody noted a copy of it meanwhile
-            return $winner;
-        }
-        if ($alt !== '') {
-            $this->db->table('media_meta')->insert([
-                'blob_uuid' => $uuid, 'alt_text' => $alt, 'created_at' => date('Y-m-d H:i:s'),
+        try {
+            $winner = $this->note($sha, $uuid);
+            if ($winner !== $uuid) {
+                $this->takeOut($uuid); // somebody noted a copy of it meanwhile
+                return $winner;
+            }
+            if ($alt !== '') {
+                $this->db->table('media_meta')->insert([
+                    'blob_uuid' => $uuid, 'alt_text' => $alt, 'created_at' => date('Y-m-d H:i:s'),
+                ]);
+            }
+        } catch (\Throwable $e) {
+            // Without its note the copy would never be found again, and the next try would make another.
+            $this->logger?->warning('A picture of a starter page could not be noted', [
+                'picture' => $path, 'error' => $e->getMessage(),
             ]);
+            try {
+                $this->db->table('theme_page_images')->where(['sha256' => $sha, 'blob_uuid' => $uuid])->delete();
+            } catch (\Throwable) {
+                // Nothing was noted, or the database cannot say: a note of a copy taken out goes when it is read.
+            }
+            try {
+                $this->takeOut($uuid);
+            } catch (\Throwable) {
+                // The database is gone: the copy stays in the library, unnoted, as any upload would.
+            }
+            throw new StarterPageNotReady(
+                "The picture {$path} could not be copied into the media library. Nothing was inserted. "
+                . 'Try again; pictures copied already are used again.',
+                previous: $e,
+            );
         }
         return $uuid;
     }
@@ -184,10 +207,25 @@ final class StarterPageInserter
         }
     }
 
+    /** Takes a copy out of the library, and its file out of storage, as deleting an upload does. */
     private function takeOut(string $uuid): void
     {
+        $blob = $this->db->table('blobs')->where('uuid', '=', $uuid)->first();
         $this->db->table('blobs')->where('uuid', '=', $uuid)
             ->update(['status' => 'deleted', 'deleted_at' => date('Y-m-d H:i:s')]);
+        $path = (string) ($blob['url'] ?? '');
+        $container = container($this->context);
+        if ($path === '' || !$container->has(StorageManager::class)) {
+            return;
+        }
+        $disk = (string) ($blob['storage_type'] ?? '') ?: (string) config($this->context, 'uploads.disk', 'uploads');
+        try {
+            $container->get(StorageManager::class)->disk($disk)->delete($path);
+        } catch (\Throwable $e) {
+            $this->logger?->critical('A picture of a starter page was left in storage', [
+                'blob_uuid' => $uuid, 'path' => $path, 'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     private function isInTheLibrary(string $uuid): bool
