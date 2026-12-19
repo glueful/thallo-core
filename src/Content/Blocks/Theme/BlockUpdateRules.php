@@ -148,11 +148,22 @@ final class BlockUpdateRules
             return $this->conflict($extra['name'], 'This field is missing from the site’s block.', false);
         }
         foreach (['style_capabilities', 'style_targets'] as $key) {
-            if ($stored[$key] !== $next[$key]) {
+            if (self::settingsOf($stored[$key]) !== self::settingsOf($next[$key])) {
                 return $this->conflict(null, "The site's {$key} differ from the theme's.", false);
             }
         }
         return null;
+    }
+
+    /** Style settings compared as a set: their order, and none against an empty list, make no difference. */
+    private static function settingsOf(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value ?? [];
+        }
+        $value = array_map(self::settingsOf(...), $value);
+        array_is_list($value) ? sort($value) : ksort($value);
+        return $value;
     }
 
     private function presentation(array &$stored, array &$base, array $next): void
@@ -190,7 +201,10 @@ final class BlockUpdateRules
         }
     }
 
-    /** Keep the opposite side of each local edit in the baseline, even while another theme is active. */
+    /**
+     * Keep the opposite side of each local edit in the baseline, even while another theme is active. Only rows
+     * without targets reach this: a block file with style settings, and the admin, always write them.
+     */
     private function mergeSettings(array &$stored, array &$base, array $wanted): void
     {
         $current = $stored['style_capabilities'] ?? [];
