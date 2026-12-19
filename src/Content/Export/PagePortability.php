@@ -49,7 +49,7 @@ final class PagePortability
     private const LINK = '/(?:^|_)(?:url|href|link)$/';
 
     /** A list of options from the site, by where it comes from (as IdShapes knows it). */
-    private const OPTIONS = '/(?:^|[._-])(products?|categor(?:y|ies)|menus?|forms?)$/';
+    private const OPTIONS = '/(?:^|[._-])(products?|categor(?:y|ies)|menus?|forms?|tags?)$/';
 
     /** Fields that choose something of the site by name, as the theme check knows them (IdShapes). */
     private const CHOICES = [
@@ -57,7 +57,12 @@ final class PagePortability
         'product_uuid' => 'product', 'category' => 'category', 'categories' => 'category',
         'category_slug' => 'category', 'category_id' => 'category', 'category_uuid' => 'category',
         'menu' => 'reference', 'menu_id' => 'reference', 'menu_uuid' => 'reference', 'form' => 'reference',
-        'form_id' => 'reference', 'form_uuid' => 'reference',
+        'form_id' => 'reference', 'form_uuid' => 'reference', 'tags' => 'reference',
+    ];
+
+    /** Picture, video and file fields of a block type the site no longer has, by their names (IdShapes). */
+    private const MEDIA = [
+        'image', 'images', 'video', 'audio', 'poster', 'file', 'background_image', 'background_video',
     ];
 
     /** Block types whose text goes as it was written, which nothing here can read: they are named in the review. */
@@ -345,7 +350,7 @@ final class PagePortability
                     : (str_starts_with($m[1], 'categor') ? 'category' : 'reference');
             }
             $label = "{$type['label']}: {$key}";
-            if ($kind === 'asset' || ($field === [] && in_array($key, ['image', 'images', 'poster'], true))) {
+            if ($kind === 'asset' || ($field === [] && in_array($key, self::MEDIA, true))) {
                 $data[$key] = $this->media($value, $where, $here, $type['label'], $page);
             } elseif ($kind === 'reference' || ($choice !== null && ($field === [] || $kind !== 'enum'))) {
                 $data[$key] = self::emptied($field, $value);
