@@ -387,6 +387,7 @@ final class PagePortability
             } elseif (
                 is_string($value) && ($kind === 'string' || $field === [])
                 && (preg_match(self::LINK, $key) || $this->isAddressHere($value))
+                || is_string($value) && $kind === 'text' && $this->isAddressHere($value)
             ) {
                 $data[$key] = $this->link($value, $where, $here, self::linkText($data, $value), $page);
             } elseif ($kind === 'json' && ($field['format'] ?? null) === 'link-list' && is_array($value)) {
@@ -410,6 +411,14 @@ final class PagePortability
                     'as written',
                     "{$label}, which nothing here can read.",
                     'It goes as it was written: check that it holds nothing of this site.',
+                );
+            } elseif (is_string($value) && $this->mentionsThisSite($value)) {
+                // Words around an address: which part is the address is the author's to say, not this.
+                $this->note(
+                    $here,
+                    'as written',
+                    "{$label} names an address or a file of this site.",
+                    'It goes as it was written: the other site does not have it.',
                 );
             }
         }
@@ -790,6 +799,16 @@ final class PagePortability
     }
 
     /** A whole value that is an address on this site, such as `https://shop.example/checkout`. */
+    /** An address on this site's hosts, or a file of its uploads, anywhere in a text. */
+    private function mentionsThisSite(string $text): bool
+    {
+        if (preg_match('#(?<![\w.-])/uploads/#', $text) === 1) {
+            return true;
+        }
+        preg_match_all('#(?:https?:)?//([a-z0-9.-]+)#i', $text, $found);
+        return array_intersect(array_map('strtolower', $found[1]), $this->hosts) !== [];
+    }
+
     private function isAddressHere(string $value): bool
     {
         $value = trim($value);

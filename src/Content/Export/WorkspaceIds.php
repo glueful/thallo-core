@@ -58,6 +58,12 @@ final class WorkspaceIds
                 $places[] = ['line ' . ($i + 1), $line];
             }
         }
+        // An id written escaped, as in `%2FAbCdEfGh1234` of an address, is that id: it is looked at as read too.
+        foreach ($places as [$at, $text]) {
+            foreach (array_unique([rawurldecode($text), html_entity_decode($text, ENT_QUOTES | ENT_HTML5)]) as $read) {
+                $read === $text ?: $places[] = [$at, $read];
+            }
+        }
         $known = $this->among(array_column($places, 1));
         $found = [];
         foreach ($places as $i => [$at, $text]) {
