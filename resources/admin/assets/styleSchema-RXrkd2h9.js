@@ -1,0 +1,1 @@
+import{r as e}from"./dist-BCboLDWf.js";import{t}from"./client-teNj8UtV.js";import{d as n}from"./send-DWgExtcx.js";import{n as r}from"./keys-T9qIalTx.js";async function i(){let{data:e,error:r,response:i}=await t.GET(`/render/style-schema`);if(r)throw n(r,i);return e.data}function a(){return e({key:r.styleSchema,query:i,staleTime:5*6e4})}export{a as t};
