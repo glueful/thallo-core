@@ -3833,6 +3833,10 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
     public static function makeCapabilityStateSnapshot(
         ContainerInterface $container,
     ): \Thallo\Core\Capabilities\CapabilityStateSnapshot {
+        if (\Thallo\Contracts\Settings\SampleDatabaseSettings::inUse($container->get(ApplicationContext::class))) {
+            return \Thallo\Core\Capabilities\CapabilityStateSnapshot::unavailable();
+        }
+
         return \Thallo\Core\Capabilities\CapabilityStateSnapshot::resolve(
             static fn (): \Glueful\Database\Connection => $container->get(\Glueful\Database\Connection::class),
             PHP_SAPI === 'cli',

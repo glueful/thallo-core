@@ -12,9 +12,10 @@ use Glueful\Database\Connection;
  * context's route-signature input, so the routes a request registers and the route table it may
  * reuse come from one state.
  *
- * The fallback is narrow: a missing system table (a boot before provision), or an unreachable
- * database on a console boot, gives an unavailable snapshot — decisions fall back to the config map
- * and the version is 'unavailable', which never matches a healthy state. Any other error throws.
+ * The fallback is narrow: no database named yet (.env still has the sample settings), a missing
+ * system table (a boot before provision), or an unreachable database on a console boot, gives an
+ * unavailable snapshot — decisions fall back to the config map and the version is 'unavailable',
+ * which never matches a healthy state. Any other error throws.
  */
 final class CapabilityStateSnapshot
 {
@@ -47,8 +48,8 @@ final class CapabilityStateSnapshot
     }
 
     /**
-     * Opens the connection inside the same fallback as the read: resolving a Connection opens its
-     * PDO, so an unreachable database fails there, before take() could catch it.
+     * Resolves the connection inside the same fallback as the read: a framework before lazy connections
+     * opens the database there, before take() could catch that it is unreachable.
      *
      * @param callable(): Connection $connection
      */
@@ -62,12 +63,17 @@ final class CapabilityStateSnapshot
         return self::take($db, $console);
     }
 
+    public static function unavailable(): self
+    {
+        return new self([], self::UNAVAILABLE, false);
+    }
+
     /** A missing table, or (console only) an unreachable database, falls back; anything else is rethrown. */
     private static function fallbackFor(\Throwable $e, bool $console): self
     {
         $state = self::sqlState($e);
         if ($state === '42P01' || ($console && $state !== null && str_starts_with($state, '08'))) {
-            return new self([], self::UNAVAILABLE, false);
+            return self::unavailable();
         }
         throw $e;
     }
