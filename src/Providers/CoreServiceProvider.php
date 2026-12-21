@@ -1921,8 +1921,8 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
             }
         }
         $runner = \Glueful\Extensions\Contracts\Tenancy\TenantContextRunner::class;
-        try {
-            return new \Thallo\Core\Content\Blocks\Theme\ThemeBlockRepair(
+        return new \Thallo\Core\Content\Blocks\Theme\ThemeBlockRepairsWhenReady(
+            static fn () => new \Thallo\Core\Content\Blocks\Theme\ThemeBlockRepair(
                 $container->get(\Glueful\Bootstrap\ApplicationContext::class),
                 $container->get(\Thallo\Core\Settings\SettingsStore::class),
                 $container->get(\Thallo\Contracts\Themes\ThemeActivationCheck::class),
@@ -1935,12 +1935,8 @@ final class CoreServiceProvider extends ServiceProvider implements \Thallo\Contr
                 $container->get(\Glueful\Cache\CacheStore::class),
                 $container->get(\Thallo\Contracts\Themes\UndrawnBlocks::class),
                 $container->has($runner) ? $container->get($runner) : null,
-            );
-        } catch (\Throwable $e) {
-            return new \Thallo\Core\Content\Blocks\Theme\NoThemeBlockRepairs(
-                "A theme's blocks cannot be repaired here: " . $e->getMessage(),
-            );
-        }
+            ),
+        );
     }
 
     public static function makeThemeBlocksScheduleStep(
