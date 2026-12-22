@@ -53,8 +53,8 @@ final class AdminUiSettingsController
         $menus = [];
         foreach ($input->menus as $path => $state) {
             $path = (string) $path;
-            if (!self::isAdminPath($path)) {
-                $errors["menus.{$path}"] = 'must be an admin path';
+            if (!self::isMenuPath($path)) {
+                $errors["menus.{$path}"] = 'must be an admin path or a web address';
             } elseif (!in_array($state, $allowed, true)) {
                 $errors["menus.{$path}"] = 'must be ' . implode(' or ', $allowed);
             } else {
@@ -92,15 +92,17 @@ final class AdminUiSettingsController
     /** PUT /v1/admin/ui-settings/roles/{uuid} */
     #[ApiOperation(
         summary: 'Set a role\'s admin menus and landing page',
-        description: 'Replaces the settings. `menus`: sidebar item path (`/…`) => `hidden`, or for a '
-            . 'user `shown`. `landing`: an admin path, or null for Home. Nothing set clears them. '
+        description: 'Replaces the settings. `menus`: sidebar item path (`/…`, or the web address of an '
+            . 'item that links outside the admin) => `hidden`, or for a user `shown`. '
+            . '`landing`: an admin path, or null for Home. Nothing set clears them. '
             . 'Hiding a menu takes no permission away. Roles need `users.roles.manage`, users '
             . '`users.edit`.',
         tags: ['Thallo Admin'],
     )]
     #[ApiResponse(200, description: 'Saved; the settings.')]
     #[ApiResponse(404, description: 'No such role or user.')]
-    #[ApiResponse(422, description: 'A path that is not an admin path, or a state a role cannot have.')]
+    #[ApiResponse(422, description: 'A path no menu can have, a landing page outside the admin, or a state a '
+        . 'role cannot have.')]
     public function updateRole(UpdateAdminUiSettingsData $input, string $uuid, Request $request): Response
     {
         return $this->update($input, 'roles', $uuid, $request);
@@ -124,15 +126,17 @@ final class AdminUiSettingsController
     /** PUT /v1/admin/ui-settings/users/{uuid} */
     #[ApiOperation(
         summary: 'Set a user\'s admin menus and landing page',
-        description: 'Replaces the settings. `menus`: sidebar item path (`/…`) => `hidden`, or for a '
-            . 'user `shown`. `landing`: an admin path, or null for Home. Nothing set clears them. '
+        description: 'Replaces the settings. `menus`: sidebar item path (`/…`, or the web address of an '
+            . 'item that links outside the admin) => `hidden`, or for a user `shown`. '
+            . '`landing`: an admin path, or null for Home. Nothing set clears them. '
             . 'Hiding a menu takes no permission away. Roles need `users.roles.manage`, users '
             . '`users.edit`.',
         tags: ['Thallo Admin'],
     )]
     #[ApiResponse(200, description: 'Saved; the settings.')]
     #[ApiResponse(404, description: 'No such role or user.')]
-    #[ApiResponse(422, description: 'A path that is not an admin path, or a state a role cannot have.')]
+    #[ApiResponse(422, description: 'A path no menu can have, a landing page outside the admin, or a state a '
+        . 'role cannot have.')]
     public function updateUser(UpdateAdminUiSettingsData $input, string $uuid, Request $request): Response
     {
         return $this->update($input, 'users', $uuid, $request);
@@ -146,6 +150,14 @@ final class AdminUiSettingsController
             'users' => $this->settings->userExists($uuid) ? AdminUiSettings::USER : null,
             default => null,
         };
+    }
+
+    /** What a sidebar item links to: a path inside the admin, or a web address (Documentation). */
+    private static function isMenuPath(string $path): bool
+    {
+        return self::isAdminPath($path)
+            || (preg_match('~\Ahttps?://[^\s\\\\/][^\s\\\\]*\z~i', $path) === 1
+                && strlen($path) <= self::MAX_PATH);
     }
 
     /** A path inside the admin: `/…`, never `//…`, no scheme, no spaces, within the column. */
